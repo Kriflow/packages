@@ -61,8 +61,13 @@ writes the file's path in the project to `final.txt` in the build folder, one li
 (`public/final.mp4`). remotion_render then delivers that file as the stage's video, byte for
 byte, and renders nothing, so the range, bitrate and loudness its finishing step checked are
 what the stage hands on (remotion_render's README, A finished export). A revision starts from
-the last build, `final.txt` and all, so the render refuses a declared file older than a file
-under `src/`: the builder exports again or deletes `final.txt`. Save as Template strips
+the last build, `final.txt` and all, so the render refuses a declared file older than any
+other file of the project (`public/` narration and timings included, `node_modules/` aside):
+the builder exports again or deletes `final.txt`. `final.txt` needs remotion_render 1.2.0 or
+later, and the Manifest cannot say so (`[build_session].connector` takes no version): an older
+one renders the composition instead. Pin the two together, as `index.toml` moves them; the
+system prompt has the builder read the render install's version and leave `final.txt` out
+below 1.2.0. Save as Template strips
 `final.txt` (`[templates].strip`), so no build seeded from a Template delivers an old export.
 
 ## The stage

@@ -169,7 +169,7 @@ def _tail(log: Path) -> str:
 def _final(folder: Path, output: Path) -> Path | None:
     """The file the project at `folder` declares final (FINAL), else None. Raises ToolError
     for a declared file that is not there, leaves the project, is not the output's kind or is
-    older than a file under `src/`."""
+    older than another file of the project (node_modules/ aside)."""
     declared = folder / FINAL
     if not declared.is_file():
         return None
@@ -181,15 +181,24 @@ def _final(folder: Path, output: Path) -> Path | None:
         raise ToolError(f"{FINAL} names {named or 'nothing'}: no file of the project")
     if found.suffix != output.suffix:
         raise ToolError(f"{FINAL} names {named}: the stage delivers an {output.suffix} file")
-    # a revision starts from a copy of the last build (mtimes kept), final.txt and all: code
-    # changed after the export means the declared file is not this build's video
+    # a revision starts from a copy of the last build (mtimes kept), final.txt and all: code or
+    # inputs (public/ narration, timings) changed after the export mean the declared file is not
+    # this build's video. The export is written last, so it is newer than all its inputs.
     made = found.stat().st_mtime_ns
-    if changed := next((p for p in (folder / "src").rglob("*") if _newer(p, made)), None):
+    newer = (p for p in _files(folder) if _newer(p, made) and p.resolve() != found)
+    if changed := next(newer, None):
         raise ToolError(
             f"{FINAL} names {named}, but {changed.relative_to(folder)} changed after it: "
             f"export again, or delete {FINAL} to have the composition rendered"
         )
     return found
+
+
+def _files(folder: Path) -> Iterator[Path]:
+    """The project's files but node_modules/ and FINAL itself."""
+    for top, dirs, names in os.walk(folder):
+        dirs[:] = [d for d in dirs if d != "node_modules"]
+        yield from (Path(top) / n for n in names if Path(top, n) != folder / FINAL)
 
 
 def _newer(path: Path, than: int) -> bool:
@@ -228,6 +237,11 @@ def remotion_render(
     if not folder.is_dir():
         raise ToolError(f"the Remotion project {folder} does not exist")
     final = _final(folder, output)
+    if final and frames:
+        raise ToolError(
+            f"{FINAL} declares the finished video, so a range of frames cannot be rendered:"
+            f" call without `frames`, or delete {FINAL} to have the composition rendered"
+        )
     job = _hidden(output, "job.json")
     answer = {"job_id": str(job), "poll": POLL, "progress": 0}
     if job.exists():

@@ -766,6 +766,49 @@ def test_a_revision_that_changed_src_after_the_declared_export_is_refused(
     assert not Path(config["params"]["output_path"]).exists()
 
 
+def test_a_revision_that_changed_public_after_the_declared_export_is_refused(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """A re-voiced send-back refreshes public/ only (narration, timings): the old export is
+    never delivered. The declared file itself, final.txt and node_modules/ never count."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    (project / "public").mkdir()
+    old = project / "public/final.mp4"
+    old.write_bytes(b"last build's cut")
+    (project / rr.FINAL).write_text("public/final.mp4\n")
+    (project / "node_modules/.cache").mkdir(parents=True)
+    (project / "node_modules/.cache/bundle.js").write_text("later, but not an input")
+    stamp = (project / "node_modules/.cache/bundle.js").stat().st_mtime_ns
+    os.utime(old, ns=(stamp - 10**9,) * 2)
+    for path in project.rglob("*"):  # everything but the cache older than the export
+        if path.is_file() and "node_modules" not in path.parts and path != old:
+            os.utime(path, ns=(stamp - 2 * 10**9,) * 2)
+    os.utime(project / rr.FINAL, ns=(stamp,) * 2)  # written after the export: fine
+    timings = project / "public/timings.json"
+    timings.write_text("{}")
+    os.utime(timings, ns=(stamp,) * 2)
+    with pytest.raises(ConnectorError, match="public/timings.json changed after it"):
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    os.utime(timings, ns=(stamp - 2 * 10**9,) * 2)  # exported again after it
+    assert connectors.run_stage(W, "run_1", "stage_2", config).status == "done"
+    assert Path(config["params"]["output_path"]).read_bytes() == b"last build's cut"
+
+
+def test_a_ranged_render_of_a_build_with_a_declared_final_file_is_refused(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """A declared final file is the whole video: a call for some frames is refused, not
+    answered with the whole file."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    (project / "public").mkdir()
+    (project / "public/final.mp4").write_bytes(b"the whole cut")
+    (project / rr.FINAL).write_text("public/final.mp4\n")
+    config["params"]["frames"] = "0-29"
+    with pytest.raises(ConnectorError, match="a range of frames cannot be rendered"):
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    assert not Path(config["params"]["output_path"]).exists()
+
+
 def test_a_template_renders_in_a_sandbox_that_reads_nothing_else_of_the_world(
     tmp_path: Path, given: Given, fake_npx: Path
 ) -> None:

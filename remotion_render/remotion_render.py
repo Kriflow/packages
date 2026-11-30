@@ -64,6 +64,9 @@ CHUNK = 600
 project that mounts a new 3D canvas per shot failed at frame 1661 creating a WebGL context."""
 BROWSERS = Path(__file__).parent / "node_modules" / ".remotion"
 CLI = Path("node_modules") / ".bin" / "remotion"
+FINAL = "final.txt"
+"""A build's word that it finished its own export: the file's path in the project, one line.
+That file is then the video, copied unchanged, and no render runs."""
 DEV = Path("/dev")
 GPU = ("nvidia0", "dri/renderD*")
 """A GPU the sandbox handed this process (its Manifest's `permissions.gpu`): NVIDIA's, or any
@@ -163,6 +166,23 @@ def _tail(log: Path) -> str:
     return "\n".join(text.strip().splitlines()[-TAIL:])
 
 
+def _final(folder: Path, output: Path) -> Path | None:
+    """The file the project at `folder` declares final (FINAL), else None. Raises ToolError
+    for a declared file that is not there, leaves the project or is not the output's kind."""
+    declared = folder / FINAL
+    if not declared.is_file():
+        return None
+    named = declared.read_text().strip()
+    found = (folder / named).resolve()
+    if not found.is_relative_to(folder.resolve()):
+        raise ToolError(f"{FINAL} names {named}, outside the project")
+    if not named or not found.is_file():
+        raise ToolError(f"{FINAL} names {named or 'nothing'}: no file of the project")
+    if found.suffix != output.suffix:
+        raise ToolError(f"{FINAL} names {named}: the stage delivers an {output.suffix} file")
+    return found
+
+
 def _flag(name: str, value: str) -> str:
     if not value or value.startswith("-"):
         raise ToolError(f"{name} must be a plain value, got {value!r}")
@@ -194,6 +214,7 @@ def remotion_render(
         raise ToolError(f"the script {script} does not exist")
     if not folder.is_dir():
         raise ToolError(f"the Remotion project {folder} does not exist")
+    final = _final(folder, output)
     job = _hidden(output, "job.json")
     answer = {"job_id": str(job), "poll": POLL, "progress": 0}
     if job.exists():
@@ -233,6 +254,7 @@ def remotion_render(
         # ponytail: only mp4 codecs render in chunks, the ones whose audio joins as AAC
         "chunks": "--gl=angle-egl" in browser and codec in ("h264", "h265"),
         "frontmatter": frontmatter or {},
+        "final": str(final) if final else None,
         "started": _now(),
         "pid": 0,
     }
@@ -328,6 +350,12 @@ def _sidecar(state: dict[str, Any], size: int, sheets: tuple[Path, ...] = ()) ->
         f"# {output.name}\n\nVideo rendered by Remotion from the script `{script.name}` with"
         f" composition `{state['composition']}`, {size} bytes.\n"
     )
+    if final := state.get("final"):
+        made = Path(final).relative_to(Path(state["project"]).resolve())
+        body = (
+            f"# {output.name}\n\nVideo finished by its build, `{made}`, delivered unchanged"
+            f" (the script `{script.name}`), {size} bytes.\n"
+        )
     if sheets:
         names = ", ".join(f"`{p.name}`" for p in sheets)
         body += (
@@ -547,7 +575,12 @@ def run_job(job: Path) -> None:
     render = [*state["argv"], f"--port={_free_port()}"]
     code = 0
     with open(state["log"], "w") as log:
-        if not (project / CLI).is_file():
+        if state.get("final"):  # the build's own export: delivered as it is, never rendered
+            try:
+                shutil.copyfile(state["final"], output)
+            except OSError as exc:
+                code, state["error"] = -1, f"could not copy {state['final']}: {exc}"
+        elif not (project / CLI).is_file():
             code, state["error"] = -1, f"{project} has no node_modules: run npm ci there"
         elif not any(a.startswith("--browser-executable=") for a in render):
             code, state["error"] = -1, "no Chrome Headless Shell: reinstall remotion_render"

@@ -99,6 +99,16 @@ with its name (`remotion render of frames 600-1199 exited with 1`) and the log's
 which hold every step's output. A GPU render therefore always has an audio track. Other codecs,
 and every render in software, stay one `remotion render`.
 
+## A finished export
+
+A project that holds `final.txt` (one line: a file's path in the project, `public/final.mp4`)
+says it finished its own export: the render copies that file to the stage's output unchanged and
+runs no CLI, so a build whose finishing step cut, levelled and encoded the video delivers exactly
+that file (remotion_build's README). The sidecar says `finished by its build, <path>, delivered
+unchanged`, and contact sheets are made as for a render. A `final.txt` naming a file outside the
+project, a file that is not there or one of another kind than the output (`.mov` for an `.mp4`
+stage) fails the call before anything runs.
+
 ## Contact sheets
 
 Every successful mp4 render, a render stage's or a Build Session's, leaves contact sheets beside

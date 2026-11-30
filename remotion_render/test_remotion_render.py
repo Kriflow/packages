@@ -706,6 +706,48 @@ def test_a_built_project_renders_in_a_sandbox_it_cannot_leave(
     assert any(line.startswith("connect example.com") for line in lines), lines
 
 
+def test_a_builds_declared_final_file_is_delivered_byte_for_byte(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """Issue 638 (Kriflow): a build that finished its own export says so in `final.txt` (the
+    file's path in the project), and that file is the video, copied unchanged: no render runs,
+    so its range, bitrate and loudness stay as its finishing step checked them."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    finished = bytes(range(256)) * 64  # any bytes: never decoded, never re-encoded
+    (project / "public").mkdir()
+    (project / "public/final.mp4").write_bytes(finished)
+    (project / rr.FINAL).write_text("public/final.mp4\n")
+    call = connectors.run_stage(W, "run_1", "stage_2", config)
+    assert call.status == "done"
+    video = Path(config["params"]["output_path"])
+    assert video.read_bytes() == finished  # the fake CLI would have written its props
+    sidecar = video.with_name("video.mp4.md").read_text()
+    assert "finished by its build, `public/final.mp4`, delivered unchanged" in sidecar
+    assert f"bytes: {len(finished)}" in sidecar
+
+
+@pytest.mark.parametrize(
+    ("declared", "problem"),
+    [
+        ("../../secret.mp4", "outside"),
+        ("public/missing.mp4", "no file"),
+        ("public/final.mov", "an .mp4"),
+        ("", "no file"),
+    ],
+)
+def test_a_declared_final_file_outside_the_build_missing_or_of_another_kind_is_refused(
+    tmp_path: Path, given: Given, fake_npx: Path, declared: str, problem: str
+) -> None:
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    (project / "public").mkdir()
+    (project / "public/final.mov").write_bytes(b"x")
+    (tmp_path / RUN / "secret.mp4").write_bytes(b"theirs")
+    (project / rr.FINAL).write_text(declared)
+    with pytest.raises(ConnectorError, match=problem):
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    assert not Path(config["params"]["output_path"]).exists()
+
+
 def test_a_template_renders_in_a_sandbox_that_reads_nothing_else_of_the_world(
     tmp_path: Path, given: Given, fake_npx: Path
 ) -> None:

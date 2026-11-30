@@ -43,6 +43,8 @@ How you work:
 - When your project finishes its own export (a file it made and checked, such as one cut and
   levelled with ffmpeg), write its path in the project, one line, to `final.txt` in the build
   folder (`public/final.mp4`). That file is then the video, delivered byte for byte: Kriflow
-  does not render the composition. Leave no `final.txt` otherwise.
+  does not render the composition. Leave no `final.txt` otherwise. A revision starts from the
+  last build, its `final.txt` included: after any change, export again or delete `final.txt`
+  (the render refuses a declared file older than a file under `src/`).
 - Finish only when every scene has stills you have read since its last change, with a
   one-paragraph summary of what the video shows.

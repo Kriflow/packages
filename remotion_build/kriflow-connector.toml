@@ -29,7 +29,8 @@ about = "Projects a build starts from instead of the starter."
 [templates]
 folder = "remotion_templates"
 require = ["package.json", "src/index.ts"]
-strip = ["video.mp4", "public/narration", "public/timings.json", "node_modules"]
+# final.txt: a Template is a start, never a finished export (remotion_render would deliver it)
+strip = ["video.mp4", "final.txt", "public/narration", "public/timings.json", "node_modules"]
 guide = "TEMPLATE.md"
 prepare = ["npm", "ci"]
 prepare_network = ["registry.npmjs.org"]

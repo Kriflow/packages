@@ -748,6 +748,24 @@ def test_a_declared_final_file_outside_the_build_missing_or_of_another_kind_is_r
     assert not Path(config["params"]["output_path"]).exists()
 
 
+def test_a_revision_that_changed_src_after_the_declared_export_is_refused(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """A send-back revision edits a copy of the last build, its final.txt and final.mp4 kept
+    with their times: when src/ changed after the export, the old file is never delivered."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    (project / "public").mkdir()
+    old = project / "public/final.mp4"
+    old.write_bytes(b"last build's cut")
+    (project / rr.FINAL).write_text("public/final.mp4\n")
+    edited = project / "src/Main.tsx"
+    edited.write_text("export const Main = () => null; // the revision")
+    os.utime(old, ns=(edited.stat().st_mtime_ns - 10**9,) * 2)
+    with pytest.raises(ConnectorError, match="src/Main.tsx changed after it"):
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    assert not Path(config["params"]["output_path"]).exists()
+
+
 def test_a_template_renders_in_a_sandbox_that_reads_nothing_else_of_the_world(
     tmp_path: Path, given: Given, fake_npx: Path
 ) -> None:

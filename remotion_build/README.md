@@ -49,9 +49,10 @@ The video's render after the session also leaves contact sheets beside `video.mp
 
 The session may also run the Remotion CLI itself (`remotion still`). Kriflow (from its issue
 638) lets a Build Session read, never write, the install of the package it renders with and
-names that folder in its prompt, so the system prompt tells the builder to pass `--browser-executable=` the Chrome Headless Shell remotion_render's install step
-put in its `node_modules/.remotion/`. Without it the CLI tries to download Chrome from
-remotion.media, which the session's network refuses.
+names that folder in its prompt, so the system prompt tells the builder to pass
+`--browser-executable=` the Chrome Headless Shell remotion_render's install step put in its
+`node_modules/.remotion/`. Without it the CLI tries to download Chrome from remotion.media,
+which the session's network refuses.
 
 ## A finished export
 
@@ -59,7 +60,10 @@ A build that finishes its own export (a cut levelled and encoded by its own ffmp
 writes the file's path in the project to `final.txt` in the build folder, one line
 (`public/final.mp4`). remotion_render then delivers that file as the stage's video, byte for
 byte, and renders nothing, so the range, bitrate and loudness its finishing step checked are
-what the stage hands on (remotion_render's README, A finished export).
+what the stage hands on (remotion_render's README, A finished export). A revision starts from
+the last build, `final.txt` and all, so the render refuses a declared file older than a file
+under `src/`: the builder exports again or deletes `final.txt`. Save as Template strips
+`final.txt` (`[templates].strip`), so no build seeded from a Template delivers an old export.
 
 ## The stage
 

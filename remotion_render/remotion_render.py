@@ -168,7 +168,8 @@ def _tail(log: Path) -> str:
 
 def _final(folder: Path, output: Path) -> Path | None:
     """The file the project at `folder` declares final (FINAL), else None. Raises ToolError
-    for a declared file that is not there, leaves the project or is not the output's kind."""
+    for a declared file that is not there, leaves the project, is not the output's kind or is
+    older than a file under `src/`."""
     declared = folder / FINAL
     if not declared.is_file():
         return None
@@ -180,7 +181,19 @@ def _final(folder: Path, output: Path) -> Path | None:
         raise ToolError(f"{FINAL} names {named or 'nothing'}: no file of the project")
     if found.suffix != output.suffix:
         raise ToolError(f"{FINAL} names {named}: the stage delivers an {output.suffix} file")
+    # a revision starts from a copy of the last build (mtimes kept), final.txt and all: code
+    # changed after the export means the declared file is not this build's video
+    made = found.stat().st_mtime_ns
+    if changed := next((p for p in (folder / "src").rglob("*") if _newer(p, made)), None):
+        raise ToolError(
+            f"{FINAL} names {named}, but {changed.relative_to(folder)} changed after it: "
+            f"export again, or delete {FINAL} to have the composition rendered"
+        )
     return found
+
+
+def _newer(path: Path, than: int) -> bool:
+    return path.is_file() and path.stat().st_mtime_ns > than
 
 
 def _flag(name: str, value: str) -> str:

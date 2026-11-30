@@ -107,7 +107,9 @@ runs no CLI, so a build whose finishing step cut, levelled and encoded the video
 that file (remotion_build's README). The sidecar says `finished by its build, <path>, delivered
 unchanged`, and contact sheets are made as for a render. A `final.txt` naming a file outside the
 project, a file that is not there or one of another kind than the output (`.mov` for an `.mp4`
-stage) fails the call before anything runs.
+stage) fails the call before anything runs, and so does one older than any file under the
+project's `src/`: a revision edits a copy of the last build, `final.txt` kept, and code changed
+after the export means that file is not this build's video.
 
 ## Contact sheets
 

@@ -706,6 +706,109 @@ def test_a_built_project_renders_in_a_sandbox_it_cannot_leave(
     assert any(line.startswith("connect example.com") for line in lines), lines
 
 
+def test_a_builds_declared_final_file_is_delivered_byte_for_byte(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """Issue 638 (Kriflow): a build that finished its own export says so in `final.txt` (the
+    file's path in the project), and that file is the video, copied unchanged: no render runs,
+    so its range, bitrate and loudness stay as its finishing step checked them."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    finished = bytes(range(256)) * 64  # any bytes: never decoded, never re-encoded
+    (project / "public").mkdir()
+    (project / "public/final.mp4").write_bytes(finished)
+    (project / rr.FINAL).write_text("public/final.mp4\n")
+    call = connectors.run_stage(W, "run_1", "stage_2", config)
+    assert call.status == "done"
+    video = Path(config["params"]["output_path"])
+    assert video.read_bytes() == finished  # the fake CLI would have written its props
+    sidecar = video.with_name("video.mp4.md").read_text()
+    assert "finished by its build, `public/final.mp4`, delivered unchanged" in sidecar
+    assert f"bytes: {len(finished)}" in sidecar
+
+
+@pytest.mark.parametrize(
+    ("declared", "problem"),
+    [
+        ("../../secret.mp4", "outside"),
+        ("public/missing.mp4", "no file"),
+        ("public/final.mov", "an .mp4"),
+        ("", "no file"),
+    ],
+)
+def test_a_declared_final_file_outside_the_build_missing_or_of_another_kind_is_refused(
+    tmp_path: Path, given: Given, fake_npx: Path, declared: str, problem: str
+) -> None:
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    (project / "public").mkdir()
+    (project / "public/final.mov").write_bytes(b"x")
+    (tmp_path / RUN / "secret.mp4").write_bytes(b"theirs")
+    (project / rr.FINAL).write_text(declared)
+    with pytest.raises(ConnectorError, match=problem):
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    assert not Path(config["params"]["output_path"]).exists()
+
+
+def test_a_revision_that_changed_src_after_the_declared_export_is_refused(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """A send-back revision edits a copy of the last build, its final.txt and final.mp4 kept
+    with their times: when src/ changed after the export, the old file is never delivered."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    (project / "public").mkdir()
+    old = project / "public/final.mp4"
+    old.write_bytes(b"last build's cut")
+    (project / rr.FINAL).write_text("public/final.mp4\n")
+    edited = project / "src/Main.tsx"
+    edited.write_text("export const Main = () => null; // the revision")
+    os.utime(old, ns=(edited.stat().st_mtime_ns - 10**9,) * 2)
+    with pytest.raises(ConnectorError, match="src/Main.tsx changed after it"):
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    assert not Path(config["params"]["output_path"]).exists()
+
+
+def test_a_revision_that_changed_public_after_the_declared_export_is_refused(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """A re-voiced send-back refreshes public/ only (narration, timings): the old export is
+    never delivered. The declared file itself, final.txt and node_modules/ never count."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    (project / "public").mkdir()
+    old = project / "public/final.mp4"
+    old.write_bytes(b"last build's cut")
+    (project / rr.FINAL).write_text("public/final.mp4\n")
+    (project / "node_modules/.cache").mkdir(parents=True)
+    (project / "node_modules/.cache/bundle.js").write_text("later, but not an input")
+    stamp = (project / "node_modules/.cache/bundle.js").stat().st_mtime_ns
+    os.utime(old, ns=(stamp - 10**9,) * 2)
+    for path in project.rglob("*"):  # everything but the cache older than the export
+        if path.is_file() and "node_modules" not in path.parts and path != old:
+            os.utime(path, ns=(stamp - 2 * 10**9,) * 2)
+    os.utime(project / rr.FINAL, ns=(stamp,) * 2)  # written after the export: fine
+    timings = project / "public/timings.json"
+    timings.write_text("{}")
+    os.utime(timings, ns=(stamp,) * 2)
+    with pytest.raises(ConnectorError, match="public/timings.json changed after it"):
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    os.utime(timings, ns=(stamp - 2 * 10**9,) * 2)  # exported again after it
+    assert connectors.run_stage(W, "run_1", "stage_2", config).status == "done"
+    assert Path(config["params"]["output_path"]).read_bytes() == b"last build's cut"
+
+
+def test_a_ranged_render_of_a_build_with_a_declared_final_file_is_refused(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """A declared final file is the whole video: a call for some frames is refused, not
+    answered with the whole file."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    (project / "public").mkdir()
+    (project / "public/final.mp4").write_bytes(b"the whole cut")
+    (project / rr.FINAL).write_text("public/final.mp4\n")
+    config["params"]["frames"] = "0-29"
+    with pytest.raises(ConnectorError, match="a range of frames cannot be rendered"):
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    assert not Path(config["params"]["output_path"]).exists()
+
+
 def test_a_template_renders_in_a_sandbox_that_reads_nothing_else_of_the_world(
     tmp_path: Path, given: Given, fake_npx: Path
 ) -> None:

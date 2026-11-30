@@ -36,6 +36,8 @@ def test_it_requests_a_build_session_and_renders_through_remotion_render() -> No
     )
     assert session["arguments"] == {"project": "$folder", "composition": "$composition"}
     assert session["tools"] == ["stills"]  # remotion_render's, the builder's preview
+    # Save as Template strips final.txt: no build seeded from it delivers an old export
+    assert "final.txt" in MANIFEST["templates"]["strip"]
     assert MANIFEST["permissions"]["network"] == [
         "registry.npmjs.org",
         "fonts.googleapis.com",

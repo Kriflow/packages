@@ -2,7 +2,7 @@
 # it from its release tag here and enables it for every world that has not decided otherwise. It has no
 # server of its own: it asks the core for a Build Session, then renders through remotion_render.
 name = "remotion_build"
-version = "1.1.0"
+version = "1.1.1"
 # 3: this Manifest is named kriflow-connector.toml, which cores from contract 3 read.
 contract = 3
 label = "Remotion build"
@@ -29,7 +29,8 @@ about = "Projects a build starts from instead of the starter."
 [templates]
 folder = "remotion_templates"
 require = ["package.json", "src/index.ts"]
-strip = ["video.mp4", "public/narration", "public/timings.json", "node_modules"]
+# final.txt: a Template is a start, never a finished export (remotion_render would deliver it)
+strip = ["video.mp4", "final.txt", "public/narration", "public/timings.json", "node_modules"]
 guide = "TEMPLATE.md"
 prepare = ["npm", "ci"]
 prepare_network = ["registry.npmjs.org"]

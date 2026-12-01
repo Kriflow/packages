@@ -171,16 +171,23 @@ def _final(folder: Path, output: Path) -> Path | None:
     for a declared file that is not there, leaves the project, is not the output's kind or is
     older than another file of the project (node_modules/ aside)."""
     declared = folder / FINAL
+    # a link (symbolic, or a hard link: a second name) would be read with this connector's
+    # rights, not the session's, and echoed below or delivered
+    if declared.is_symlink() or (declared.is_file() and declared.stat().st_nlink > 1):
+        raise ToolError(f"{FINAL} is a link: write the export's path in a plain {FINAL}")
     if not declared.is_file():
         return None
     named = declared.read_text().strip()
+    said = named.partition("\n")[0][:120]  # what an error repeats of it: one short line
     found = (folder / named).resolve()
     if not found.is_relative_to(folder.resolve()):
-        raise ToolError(f"{FINAL} names {named}, outside the project")
+        raise ToolError(f"{FINAL} names {said}, outside the project")
     if not named or not found.is_file():
-        raise ToolError(f"{FINAL} names {named or 'nothing'}: no file of the project")
+        raise ToolError(f"{FINAL} names {said or 'nothing'}: no file of the project")
     if found.suffix != output.suffix:
-        raise ToolError(f"{FINAL} names {named}: the stage delivers an {output.suffix} file")
+        raise ToolError(f"{FINAL} names {said}: the stage delivers an {output.suffix} file")
+    if found.stat().st_nlink > 1:
+        raise ToolError(f"{FINAL} names {said}, a hard link: export to a file of its own")
     # a revision starts from a copy of the last build (mtimes kept), final.txt and all: code or
     # inputs (public/ narration, timings) changed after the export mean the declared file is not
     # this build's video. The export is written last, so it is newer than all its inputs.
@@ -188,7 +195,7 @@ def _final(folder: Path, output: Path) -> Path | None:
     newer = (p for p in _files(folder) if _newer(p, made) and p.resolve() != found)
     if changed := next(newer, None):
         raise ToolError(
-            f"{FINAL} names {named}, but {changed.relative_to(folder)} changed after it: "
+            f"{FINAL} names {said}, but {changed.relative_to(folder)} changed after it: "
             f"export again, or delete {FINAL} to have the composition rendered"
         )
     return found
@@ -603,10 +610,13 @@ def run_job(job: Path) -> None:
     code = 0
     with open(state["log"], "w") as log:
         if state.get("final"):  # the build's own export: delivered as it is, never rendered
-            try:
-                shutil.copyfile(state["final"], output)
-            except OSError as exc:
-                code, state["error"] = -1, f"could not copy {state['final']}: {exc}"
+            try:  # checked again: the project may have changed since the call
+                final = _final(project, output)
+                if final is None:
+                    raise ToolError(f"{FINAL} is gone")
+                shutil.copyfile(final, output)
+            except (OSError, ToolError) as exc:
+                code, state["error"] = -1, f"could not deliver {state['final']}: {exc}"
         elif not (project / CLI).is_file():
             code, state["error"] = -1, f"{project} has no node_modules: run npm ci there"
         elif not any(a.startswith("--browser-executable=") for a in render):

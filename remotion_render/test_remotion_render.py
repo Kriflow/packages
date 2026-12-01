@@ -797,6 +797,50 @@ def test_a_final_txt_that_is_a_link_is_refused_and_no_error_echoes_a_files_conte
     assert not Path(config["params"]["output_path"]).exists()
 
 
+def test_a_hard_linked_final_txt_or_export_is_refused(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """A hard link is a second name for a file the session may not read: neither final.txt nor
+    the file it names may be one, so no line of it is echoed and no byte of it delivered."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    secret = tmp_path / "host.env"
+    secret.write_text("KEY=TOPSECRET\n")
+    os.link(secret, project / rr.FINAL)
+    with pytest.raises(ConnectorError, match="final.txt is a link") as refused:
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    assert "TOPSECRET" not in str(refused.value)
+    (project / rr.FINAL).unlink()
+    (project / "public").mkdir()
+    theirs = tmp_path / "theirs.mp4"
+    theirs.write_bytes(b"not the session's")
+    os.link(theirs, project / "public/final.mp4")
+    (project / rr.FINAL).write_text("public/final.mp4\n")
+    with pytest.raises(ConnectorError, match="a hard link"):
+        connectors.run_stage(W, "run_1", "stage_2", config, visit=1)
+    assert not Path(config["params"]["output_path"]).exists()
+
+
+def test_the_render_job_checks_final_txt_again_before_it_delivers(tmp_path: Path) -> None:
+    """The call checks final.txt and the job, a later process, copies the file: a final.txt
+    changed in between (here, now naming a file outside the project) is checked again, and
+    nothing is delivered."""
+    project = tmp_path / "build"
+    (project / "public").mkdir(parents=True)
+    (project / "public/final.mp4").write_bytes(b"the export")
+    (tmp_path / "secret.mp4").write_bytes(b"not the session's")
+    (project / rr.FINAL).write_text("../secret.mp4\n")
+    output = tmp_path / "artifacts/video.mp4"
+    output.parent.mkdir()
+    job = output.with_name(".video.mp4.job.json")
+    state = {"argv": [], "project": str(project), "output": str(output)}
+    state |= {"log": str(tmp_path / "log"), "final": str(project / "public/final.mp4")}
+    rr._write(job, state)
+    rr.run_job(job)
+    assert rr._read(job)["status"] == "failed"
+    assert "outside the project" in rr._read(job)["error"]
+    assert not output.exists()
+
+
 def test_a_revision_that_changed_src_after_the_declared_export_is_refused(
     tmp_path: Path, given: Given, fake_npx: Path
 ) -> None:

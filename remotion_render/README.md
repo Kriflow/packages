@@ -101,20 +101,25 @@ and every render in software, stay one `remotion render`.
 
 ## A finished export
 
-A project that holds `final.txt` (one line: a file's path in the project, `public/final.mp4`)
-says it finished its own export: the render copies that file to the stage's output unchanged and
-runs no CLI, so a build whose finishing step cut, levelled and encoded the video delivers exactly
-that file (remotion_build's README). The sidecar says `finished by its build, <path>, delivered
-unchanged`, and contact sheets are made as for a render. A `final.txt` that is a link,
-symbolic or hard (the render would read its target with its own rights), or that names a file
-outside the project, a hard-linked file, a file that is not there or one of another kind than
-the output (`.mov` for an `.mp4` stage) fails the call before anything runs. So does one older
-than any other file of the project (`node_modules/` and `final.txt` aside): a revision edits a
-copy of the last build, `final.txt` kept, and code or inputs (`public/` narration, timings)
-changed after the export mean that file is not this build's video. The render job checks
-`final.txt` again right before it copies the file. An error repeats at most a short first line
-of `final.txt`. A call with `frames` is refused too: the declared file is the whole video, never
-a range of it.
+A project that holds `final.txt` (one line: a file's path in the project, `public/final.mp4`) says
+it finished its own export: the render copies that file to the stage's output unchanged and runs no
+CLI, so a build whose finishing step cut, levelled and encoded the video delivers exactly that file
+(remotion_build's README). The sidecar says `finished by its build, <path>, delivered unchanged`,
+and contact sheets are made as for a render. A `final.txt` that is a link, symbolic or hard (the
+render would read its target with its own rights), or that names a file outside the project, a hard-
+linked file, a file that is not there or one of another kind than the output (`.mov` for an `.mp4`
+stage) fails the call before anything runs. So does a `src/` or `public/` that is a link, and a
+stale export. Freshness counts only what feeds the picture, the project's `src/` and `public/`
+(`node_modules/`, the export and its sidecar `<export>.json` aside): an asset of `public/`
+(narration, timings) changed after the export, or code of `src/` changed after `final.txt`, which a
+revision copies from the last build, means that file is not this build's video. What a finish
+session writes after the export, its report, `work/` files and the composition that plays the
+export, then `final.txt` last, is no input and never counts (issue 640). So rewriting `final.txt`
+declares the export current against `src/`: a scene edited after the export and before `final.txt`
+is trusted. Root config (`package.json`, `remotion.config.ts`) and assets `src/` imports from other
+root folders are not counted either. The render job checks `final.txt` again right before it copies
+the file. An error repeats at most a short first line of `final.txt`. A call with `frames` is
+refused too: the declared file is the whole video, never a range of it.
 
 ## Contact sheets
 

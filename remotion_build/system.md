@@ -49,9 +49,11 @@ How you work:
   does not render the composition. Only when the `version` in the `kriflow-connector.toml` of
   the remotion_render install folder the prompt names is 1.2.0 or later: an older one ignores
   `final.txt` and renders the composition, so make the composition itself the finished video
-  there. Leave no `final.txt` otherwise. A revision starts from the
-  last build, its `final.txt` included: after any change, export again or delete `final.txt`
-  (the render refuses a declared file older than any other file of the project, node_modules/
-  aside).
+  there. Leave no `final.txt` otherwise. Write `final.txt` last, after your report and any
+  composition that plays the export: writing it says the export shows the current `src/`, so
+  after editing a scene, export again before you write it. A revision starts from the last
+  build, its `final.txt` included: after any change, export again or delete `final.txt` (the
+  render refuses a declared file when an asset of `public/` changed after it, or code of `src/`
+  after `final.txt`).
 - Finish only when every scene has stills you have read since its last change, with a
   one-paragraph summary of what the video shows.

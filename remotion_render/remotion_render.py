@@ -170,7 +170,7 @@ def _tail(log: Path) -> str:
 def _final(folder: Path, output: Path) -> Path | None:
     """The file the project at `folder` declares final (FINAL), else None. Raises ToolError
     for a declared file that is not there, leaves the project, is not the output's kind or is
-    older than another file of the project (node_modules/ aside)."""
+    stale: an asset of public/ changed after it, or code of src/ after final.txt."""
     declared = folder / FINAL
     # a link (symbolic, or a hard link: a second name) would be read with this connector's
     # rights, not the session's, and echoed below or delivered
@@ -189,24 +189,39 @@ def _final(folder: Path, output: Path) -> Path | None:
         raise ToolError(f"{FINAL} names {said}: the stage delivers an {output.suffix} file")
     if found.stat().st_nlink > 1:
         raise ToolError(f"{FINAL} names {said}, a hard link: export to a file of its own")
-    # a revision starts from a copy of the last build (mtimes kept), final.txt and all: code or
-    # inputs (public/ narration, timings) changed after the export mean the declared file is not
-    # this build's video. The export is written last, so it is newer than all its inputs.
-    made = found.stat().st_mtime_ns
-    newer = (p for p in _files(folder) if _newer(p, made) and p.resolve() != found)
-    if changed := next(newer, None):
-        raise ToolError(
-            f"{FINAL} names {said}, but {changed.relative_to(folder)} changed after it: "
-            f"export again, or delete {FINAL} to have the composition rendered"
-        )
+    # Freshness counts only what feeds the picture: Remotion's code (src/) and assets (public/),
+    # the export and its own sidecar aside. A finish session writes its report, work files and
+    # the composition that plays the export after it, then final.txt; none of those is an input.
+    # An asset changed after the export means the export is not of this build's inputs. Code
+    # changed after final.txt means the declaration is the last build's: a revision starts from
+    # a copy of it, mtimes kept, final.txt and all.
+    # So src/ edited after the export but before final.txt is trusted as the playback
+    # composition: rewriting final.txt declares the export current against src/.
+    # ponytail: root config (package.json, remotion.config.ts) and assets src/ imports from
+    # other root folders (assets/) are not counted; count every project file but the session's
+    # own outputs when a revision changes the picture through them alone.
+    sidecar = found.with_name(found.name + ".json")
+    bound = {"public": (found, "it"), "src": (declared, FINAL)}
+    for top, (mark, name) in bound.items():
+        # os.walk follows a root that is a link: listing one would show this connector's view
+        # of another folder, and echo a name from it below
+        if (folder / top).is_symlink():
+            raise ToolError(f"{top}/ is a link: make it a folder of the project")
+        than = mark.stat().st_mtime_ns
+        for path in _files(folder / top):
+            if path.resolve() not in (found, sidecar) and _newer(path, than):
+                raise ToolError(
+                    f"{FINAL} names {said}, but {path.relative_to(folder)} changed after "
+                    f"{name}: export again, or delete {FINAL} to have the composition rendered"
+                )
     return found
 
 
 def _files(folder: Path) -> Iterator[Path]:
-    """The project's files but node_modules/ and FINAL itself."""
+    """Every file under `folder` but node_modules/."""
     for top, dirs, names in os.walk(folder):
         dirs[:] = [d for d in dirs if d != "node_modules"]
-        yield from (Path(top) / n for n in names if Path(top, n) != folder / FINAL)
+        yield from (Path(top) / n for n in names)
 
 
 def _newer(path: Path, than: int) -> bool:

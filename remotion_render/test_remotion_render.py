@@ -853,8 +853,9 @@ def test_a_revision_that_changed_src_after_the_declared_export_is_refused(
     (project / rr.FINAL).write_text("public/final.mp4\n")
     edited = project / "src/Main.tsx"
     edited.write_text("export const Main = () => null; // the revision")
-    os.utime(old, ns=(edited.stat().st_mtime_ns - 10**9,) * 2)
-    with pytest.raises(ConnectorError, match="src/Main.tsx changed after it"):
+    for kept in (old, project / rr.FINAL):  # both copied from the last build, times and all
+        os.utime(kept, ns=(edited.stat().st_mtime_ns - 10**9,) * 2)
+    with pytest.raises(ConnectorError, match="src/Main.tsx changed after final.txt"):
         connectors.run_stage(W, "run_1", "stage_2", config)
     assert not Path(config["params"]["output_path"]).exists()
 
@@ -885,6 +886,108 @@ def test_a_revision_that_changed_public_after_the_declared_export_is_refused(
     os.utime(timings, ns=(stamp - 2 * 10**9,) * 2)  # exported again after it
     assert connectors.run_stage(W, "run_1", "stage_2", config).status == "done"
     assert Path(config["params"]["output_path"]).read_bytes() == b"last build's cut"
+
+
+def _finish_session(project: Path, edited_after: str = "") -> int:
+    """The finish stage of run_01M8QR54CP6XS9YW3W37ZD8M4C (Kriflow issue 640, reopened), with
+    its files' times: the project's code and assets, then finish-export's public/final.mp4 at
+    03:22:38.77 and its own sidecar public/final.mp4.json, then the session's
+    orders-report.json, work/finish-export.return.json and the src/Main.tsx and src/Root.tsx
+    that play the export, then final.txt last at 03:23:46.55. `edited_after`, a file of the
+    project, changes between the export and final.txt. The export's time in ns."""
+    at = time.time_ns() + 3600 * 10**9  # 03:22:38.77, the export: after the fixture's files
+    second = 10**9
+    files = {
+        "src/index.ts": -120 * second,
+        "src/Scene.tsx": -120 * second,
+        "public/narration/scene_1.wav": -90 * second,
+        "public/timings.json": -90 * second,
+        "public/final.mp4": 0,
+        "public/final.mp4.json": 2_140_000_000,
+        "orders-report.json": 11_330_000_000,
+        "work/finish-export.return.json": 12 * second,
+        ".claude/settings.json": 12 * second,
+        "src/Main.tsx": 20 * second,
+        "src/Root.tsx": 20 * second,
+        edited_after: 30 * second,
+        rr.FINAL: 67_780_000_000,  # 03:23:46.55
+    }
+    for name, offset in files.items():
+        if not name:
+            continue
+        path = project / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name == rr.FINAL:
+            path.write_text("public/final.mp4\n")
+        elif not path.exists():
+            path.write_bytes(os.urandom(64))
+        os.utime(path, ns=(at + offset,) * 2)
+    return at
+
+
+def test_a_finish_session_that_writes_its_report_and_playback_after_the_export_delivers_it(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """Kriflow issue 640, reopened: the export's sidecar, the session's report and work files and
+    the composition that plays the export come after it, then final.txt. None of them feeds the
+    picture, so the export is delivered hash for hash."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    _finish_session(project)
+    export = (project / "public/final.mp4").read_bytes()
+    assert connectors.run_stage(W, "run_1", "stage_2", config).status == "done"
+    video = Path(config["params"]["output_path"]).read_bytes()
+    assert hashlib.sha256(video).hexdigest() == hashlib.sha256(export).hexdigest()
+
+
+@pytest.mark.parametrize("asset", ["public/narration/scene_1.wav", "public/timings.json"])
+def test_an_asset_changed_after_the_export_is_refused_even_when_final_txt_comes_last(
+    tmp_path: Path, given: Given, fake_npx: Path, asset: str
+) -> None:
+    """A genuinely stale export: an asset the picture is made from (public/, the export and its
+    sidecar aside) changed after it, so the export is not of this build's inputs."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    _finish_session(project, edited_after=asset)
+    with pytest.raises(ConnectorError, match=f"{asset} changed after it"):
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    assert not Path(config["params"]["output_path"]).exists()
+
+
+def test_scene_code_edited_after_the_export_is_trusted_once_final_txt_is_rewritten(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """The trade-off issue 640 accepted: src/ is compared with final.txt, not the export, so the
+    composition that plays the export may follow it. Rewriting final.txt after a scene edit
+    declares the export current; only a final.txt older than the edit refuses."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    at = _finish_session(project, edited_after="src/Scene.tsx")
+    export = (project / "public/final.mp4").read_bytes()
+    assert connectors.run_stage(W, "run_1", "stage_2", config).status == "done"
+    assert Path(config["params"]["output_path"]).read_bytes() == export
+    os.utime(project / rr.FINAL, ns=(at + 10**9,) * 2)  # final.txt before the edit
+    with pytest.raises(ConnectorError, match=r"src/\w+\.tsx changed after final.txt"):
+        connectors.run_stage(W, "run_1", "stage_2", config, visit=1)
+
+
+@pytest.mark.parametrize("top", ["public", "src"])
+def test_a_walk_root_that_is_a_link_is_refused_and_no_outside_name_is_echoed(
+    tmp_path: Path, given: Given, fake_npx: Path, top: str
+) -> None:
+    """os.walk follows a root that is a link: a session that makes public/ or src/ a link to
+    another World's folder must not have the render list it and echo a file name from it."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    (project / "final.mp4").write_bytes(b"the export")
+    os.utime(project / "final.mp4", ns=(0, 0))  # every outside file is newer
+    other = tmp_path / "other-world"
+    other.mkdir()
+    (other / "secret-other-world.txt").write_text("theirs")
+    if (project / top).exists():
+        shutil.rmtree(project / top)
+    (project / top).symlink_to(other, target_is_directory=True)
+    (project / rr.FINAL).write_text("final.mp4\n")
+    with pytest.raises(ConnectorError, match=f"{top}/ is a link") as refused:
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    assert "secret-other-world" not in str(refused.value)
+    assert not Path(config["params"]["output_path"]).exists()
 
 
 def test_a_ranged_render_of_a_build_with_a_declared_final_file_is_refused(

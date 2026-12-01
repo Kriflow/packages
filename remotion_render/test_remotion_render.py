@@ -26,6 +26,7 @@ import pytest
 import remotion_render as rr
 from mcp import Client, StdioServerParameters
 
+import kriflow_connectors
 from kriflow_connectors import (
     MIGRATIONS,
     ConnectorError,
@@ -42,6 +43,9 @@ from kriflow_kernel.events import read_after
 from kriflow_kernel.sqlite import connect, migrate
 
 HERE = Path(__file__).parent
+FIXABLE: type[ConnectorError] = getattr(kriflow_connectors, "Fixable", ConnectorError)
+"""What the core raises for a `fixable:` refusal (Kriflow/kriflow#651); a core before it has
+none and raises a plain ConnectorError."""
 VERSION = read_manifest(HERE)["version"]
 """The version this folder releases, so a release never reddens its own tests."""
 W = "w"
@@ -856,12 +860,12 @@ def test_a_revision_that_changed_src_after_the_declared_export_is_refused(
     edited.write_text("export const Main = () => null; // the revision")
     for kept in (old, project / rr.FINAL):  # both copied from the last build, times and all
         os.utime(kept, ns=(edited.stat().st_mtime_ns - 10**9,) * 2)
-    with pytest.raises(ConnectorError, match="src/Main.tsx changed after final.txt"):
+    # marked fixable: Kriflow sends it back to the build's session once (Kriflow/kriflow#651);
+    # the core's Connectors, over real MCP, read it so
+    with pytest.raises(FIXABLE, match="src/Main.tsx changed after final.txt") as refused:
         connectors.run_stage(W, "run_1", "stage_2", config)
+    assert "fixable: final.txt names public/final.mp4, but" in str(refused.value)
     assert not Path(config["params"]["output_path"]).exists()
-    # marked fixable: Kriflow sends it back to the build's session once (Kriflow/kriflow#651)
-    with pytest.raises(rr.ToolError, match="^fixable: final.txt names public/final.mp4, but"):
-        rr._final(project, Path(config["params"]["output_path"]))
 
 
 def test_a_revision_that_changed_public_after_the_declared_export_is_refused(

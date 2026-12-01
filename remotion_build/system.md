@@ -15,6 +15,9 @@ How you work:
   Template's tsconfig.json) `"paths": {"react": ["./node_modules/@types/react"], "react/*":
   ["./node_modules/@types/react/*"]}` under compilerOptions, else React callbacks type as any.
   Only if pnpm cannot run at all, use `npm install` and `npx` instead.
+- Remotion requires some packages at exact versions (zod among them). After installing, run
+  `pnpm exec remotion versions`; for every package it lists as wrong, install the exact version it
+  names (`pnpm add zod@<version>`, no `^`), else every Remotion command warns before it runs.
 - Do not render the video: Kriflow renders the composition when you finish, with no network.
   So every asset must be in the project: put images and fonts under public/ (download Google Fonts files
   with curl from fonts.gstatic.com and load them with @remotion/fonts or a CSS @font-face over

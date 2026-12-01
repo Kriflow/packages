@@ -125,9 +125,18 @@ them. The project's `remotion ffmpeg` decodes the video to small PNGs down a pip
 package keeps every 2 s worth of frames, exactly (frame 60, 120, ... at 30 fps); Pillow lays
 them out. Remotion's bundled ffmpeg (4.0.538) has no `fps`, `tile`, `drawtext` or `rawvideo`
 muxer, only `scale` and a few more, so it cannot make the sheet itself. A 70 s 1080x1920 video
-takes about 2 s on a Mac. A sheet that cannot be made never fails the render: the job's log says
-`No contact sheets: <why>` and the sidecar names none. A new render of the same output removes
-the old sheets first.
+takes about 2 s on a Mac, a 10 min 1920x1080 one about 9 s. The Remotion CLI may write to stdout
+before its ffmpeg does (its version check, when a package such as zod is at another version than
+Remotion requires, puts blank lines there), so the package skips anything before a PNG's
+signature; until 1.3.0 those bytes made the whole pipe unreadable and a render ended with no
+sheets and no word of it (Kriflow/kriflow#645).
+
+A sheet that cannot be made never fails the render, but the render says so: its done answer has
+`contact_sheets` (their names) and a `message`, `rendered, with 10 contact sheets` or `rendered,
+but made no contact sheets: <why>`, the sidecar says `No contact sheets were made: <why>.`, and
+the job's log has the whole error. The package owns its sheets, so it is the one to say so: the
+core passes the message on as any Connector's, and a stage or gate reading the sidecar sees it.
+A new render of the same output removes the old sheets first.
 
 ## Stills
 

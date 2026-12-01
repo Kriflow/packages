@@ -13,7 +13,8 @@ The composition receives the script as input props: `{"script": <text>, "scriptP
 `<output>.md`, with frontmatter (type video, world, run, stage, created) and a body that names
 the source script, so the graph sees it, and the template's git commit when it has one. An mp4
 also gets contact sheets beside it, `<stem>.contact_1.png`, `_2`, ...: a frame every 2 s, 6
-across and 5 down (60 s a sheet), each labelled with its time; making them never fails a render.
+across and 5 down (60 s a sheet), each labelled with its time. Making them never fails a render,
+but a render that made none says so and why, in its answer's message and its sidecar.
 
 `stills` renders chosen frames of a composition and answers with them as images (and one
 labelled sheet of them all past 4 frames): what a Build Session (remotion_build's) looks at to
@@ -347,12 +348,16 @@ def remotion_render_status(job_id: str, cancel: bool = False) -> dict[str, Any]:
             state = {**state, "status": "failed", "error": "the render was cancelled"}
             _write(job, state)
     if state["status"] == "done":
+        sheets, why = state.get("contact_sheets", []), state.get("no_sheets", "")
+        message = f"rendered, with {len(sheets)} contact sheets" if sheets else "rendered"
         return {
             "status": "done",
             "progress": 1,
+            "message": f"rendered, but made no contact sheets: {why}" if why else message,
             "output": state["output"],
             "sidecar": state["sidecar"],
             "bytes": state["bytes"],
+            "contact_sheets": sheets,
         }
     if state["status"] == "running" and not alive(state["pid"]):
         state = _read(job)  # it may have finished between the two reads
@@ -365,7 +370,9 @@ def remotion_render_status(job_id: str, cancel: bool = False) -> dict[str, Any]:
     return {"status": "running", "progress": value, "message": message}
 
 
-def _sidecar(state: dict[str, Any], size: int, sheets: tuple[Path, ...] = ()) -> Path:
+def _sidecar(
+    state: dict[str, Any], size: int, sheets: tuple[Path, ...] = (), why: str = ""
+) -> Path:
     output, script = Path(state["output"]), Path(state["input"])
     fields: dict[str, Any] = {
         "type": "video",
@@ -396,6 +403,8 @@ def _sidecar(state: dict[str, Any], size: int, sheets: tuple[Path, ...] = ()) ->
             f"\nContact sheets beside it, a frame every {EVERY:.0f} s, {COLUMNS} across and"
             f" {ROWS} down, each labelled with its time: {names}.\n"
         )
+    if why:
+        body += f"\nNo contact sheets were made: {why}.\n"
     path = output.with_name(output.name + ".md")
     path.write_text(f"---\n{head}\n---\n\n{body}")
     return path
@@ -636,9 +645,10 @@ def run_job(job: Path) -> None:
                 state.setdefault("error", f"remotion render exited with {code}")
     if code == 0 and output.is_file() and output.stat().st_size > 0:
         size = output.stat().st_size
-        sheets = contact_sheets(state) if output.suffix == ".mp4" else []
-        sidecar = _sidecar(state, size, tuple(sheets))
+        sheets, why = contact_sheets(state) if output.suffix == ".mp4" else ([], "")
+        sidecar = _sidecar(state, size, tuple(sheets), why)
         state = {**state, "status": "done", "bytes": size, "sidecar": str(sidecar)}
+        state |= {"contact_sheets": [p.name for p in sheets], "no_sheets": why}
     else:
         state = {"error": "remotion render wrote no video", **state, "status": "failed"}
     _write(job, {**state, "ended": _now()})
@@ -672,10 +682,21 @@ def _clock(seconds: float) -> str:
     return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
 
 
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
 def _pngs(stream: IO[bytes]) -> Iterator[bytes]:
     """The PNG files one after another in `stream`, each whole: its signature, then chunks
-    (length, type, data, CRC) up to IEND."""
-    while head := stream.read(8):
+    (length, type, data, CRC) up to IEND. Bytes before a signature are skipped: the Remotion
+    CLI writes to stdout before its ffmpeg does (4.0.538's version check, warning of a package
+    such as zod at another version than it requires, puts blank lines there), and read as a
+    PNG they made every frame after them unreadable (Kriflow/kriflow#645)."""
+    while True:
+        head = stream.read(8)
+        while head != PNG:
+            if not (more := stream.read(1)):
+                return
+            head = head[1:] + more
         png = [head]
         while True:
             size_type = stream.read(8)
@@ -688,10 +709,11 @@ def _pngs(stream: IO[bytes]) -> Iterator[bytes]:
         yield b"".join(png)
 
 
-def contact_sheets(state: dict[str, Any]) -> list[Path]:
+def contact_sheets(state: dict[str, Any]) -> tuple[list[Path], str]:
     """The video's contact sheets, `<stem>.contact_<n>.png` beside it, made with the project's
-    `remotion ffmpeg` decoding it to raw frames at CELL wide, a frame kept every EVERY seconds.
-    Any failure is logged and makes none: the render stands."""
+    `remotion ffmpeg` decoding it to raw frames at CELL wide, a frame kept every EVERY seconds,
+    and why there are none, when there are none. Any failure is logged and makes none: the
+    render stands."""
     from PIL import Image as Picture
 
     video, project = Path(state["output"]), Path(state["project"])
@@ -735,13 +757,15 @@ def contact_sheets(state: dict[str, Any]) -> list[Path]:
                 raise RuntimeError(f"remotion ffmpeg exited with {decode.returncode}")
             if tiles:
                 flush()
+            if not made:
+                raise RuntimeError("the decode gave no frames")
             log.write(f"Contact sheets: {', '.join(p.name for p in made)}\n")
         except Exception as exc:  # noqa: BLE001, a sheet is never worth the render
             log.write(f"No contact sheets: {exc}\n")
             for p in made:
                 p.unlink(missing_ok=True)
-            return []
-    return made
+            return [], (str(exc).splitlines() or [type(exc).__name__])[0].rstrip(".:")
+    return made, ""
 
 
 # Stills

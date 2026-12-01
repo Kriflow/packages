@@ -6,6 +6,7 @@ its project one of the world's Templates (ADR 0028) or a build folder of the run
 
 import base64
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -603,7 +604,10 @@ def test_a_bad_request_is_refused_before_rendering(
 def test_a_repeated_call_attaches_to_the_render_instead_of_starting_another(
     tmp_path: Path, real: Connectors, fake_npx: Path
 ) -> None:
-    config = stage(tmp_path, fake_npx, "Slow")
+    # a .webm: no contact sheets, which on a loaded runner outlasted the wait (they have their
+    # own tests); what is under test is the second call while the render runs
+    webm = str(tmp_path / RUN / "stage_2" / "artifacts" / "short.webm")
+    config = stage(tmp_path, fake_npx, "Slow", output_path=webm, codec="vp8")
     request = {**config["params"], "idempotency_key": "stage_2"}
     connector = real.find(W, "remotion_render")
     assert connector is not None
@@ -614,7 +618,7 @@ def test_a_repeated_call_attaches_to_the_render_instead_of_starting_another(
     assert first["job_id"] == again["job_id"]
     assert (first["message"], again["message"]) == ("render started", "render already started")
     job = Path(first["job_id"])
-    deadline = time.monotonic() + 30  # its contact sheets too, on a loaded runner
+    deadline = time.monotonic() + 30
     while json.loads(job.read_text())["status"] == "running":
         assert time.monotonic() < deadline
         time.sleep(0.05)
@@ -726,6 +730,31 @@ def test_a_builds_declared_final_file_is_delivered_byte_for_byte(
     assert f"bytes: {len(finished)}" in sidecar
 
 
+def test_a_finish_stage_whose_main_plays_its_export_delivers_the_export_not_a_render(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """Kriflow issue 640, the shape of run_01M8QDBQP5KQRGYA1J8KBWWTD2's finish stage: the
+    session's ffmpeg export is public/final.mp4 and Main plays it through OffthreadVideo. With
+    final.txt the stage's video.mp4 is the export, hash for hash; without it the composition
+    is rendered, which is what that run (remotion_render 1.0.10, no final.txt) delivered."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    (project / "src/Main.tsx").write_text(
+        'import {OffthreadVideo, staticFile} from "remotion";\n'
+        'export const Main = () => <OffthreadVideo src={staticFile("final.mp4")} />;\n'
+    )
+    (project / "public").mkdir()
+    export = project / "public/final.mp4"
+    export.write_bytes(os.urandom(4096))
+    config["params"]["composition"] = "Main"
+    video = Path(config["params"]["output_path"])
+    assert connectors.run_stage(W, "run_1", "stage_2", config).status == "done"
+    assert video.read_bytes() != export.read_bytes()  # rendered: a second encode
+    (project / rr.FINAL).write_text("public/final.mp4\n")
+    assert connectors.run_stage(W, "run_1", "stage_2", config, visit=1).status == "done"
+    digest = hashlib.sha256
+    assert digest(video.read_bytes()).hexdigest() == digest(export.read_bytes()).hexdigest()
+
+
 @pytest.mark.parametrize(
     ("declared", "problem"),
     [
@@ -745,6 +774,26 @@ def test_a_declared_final_file_outside_the_build_missing_or_of_another_kind_is_r
     (project / rr.FINAL).write_text(declared)
     with pytest.raises(ConnectorError, match=problem):
         connectors.run_stage(W, "run_1", "stage_2", config)
+    assert not Path(config["params"]["output_path"]).exists()
+
+
+def test_a_final_txt_that_is_a_link_is_refused_and_no_error_echoes_a_files_content(
+    tmp_path: Path, given: Given, fake_npx: Path
+) -> None:
+    """A Build Session can make final.txt a link to a file the render may read and it may not:
+    the render never follows it, and an error repeats one short line of what final.txt says."""
+    connectors, config, project = _built(tmp_path, fake_npx, given)
+    secret = tmp_path / "host_secret.txt"
+    secret.write_text("TOPSECRET\n")
+    (project / rr.FINAL).symlink_to(secret)
+    with pytest.raises(ConnectorError, match="final.txt is a link") as refused:
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    assert "TOPSECRET" not in str(refused.value)
+    (project / rr.FINAL).unlink()
+    (project / rr.FINAL).write_text("public/missing.mp4\n" + "TOPSECRET\n" + "x" * 500)
+    with pytest.raises(ConnectorError, match="public/missing.mp4: no file") as refused:
+        connectors.run_stage(W, "run_1", "stage_2", config, visit=1)
+    assert "TOPSECRET" not in str(refused.value)
     assert not Path(config["params"]["output_path"]).exists()
 
 
@@ -999,7 +1048,9 @@ def test_stills_of_a_project_without_node_modules_say_how_to_install(
 
 
 def test_stills_stop_at_their_time_limit(build: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(rr, "STILLS_LIMIT", 1.0)
+    # the bundle's share of the limit is room to start a process on a loaded runner (1 s was
+    # not); the fake's Slow still sleeps far past it
+    monkeypatch.setattr(rr, "STILLS_LIMIT", 5.0)
     with pytest.raises(rr.ToolError, match="remotion still of frame 0 ran past its time limit"):
         rr.stills(str(build), [0], composition="Slow")
 

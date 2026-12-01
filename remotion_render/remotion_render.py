@@ -171,16 +171,20 @@ def _final(folder: Path, output: Path) -> Path | None:
     for a declared file that is not there, leaves the project, is not the output's kind or is
     older than another file of the project (node_modules/ aside)."""
     declared = folder / FINAL
+    # a link would be read with this connector's rights, not the session's, and echoed below
+    if declared.is_symlink():
+        raise ToolError(f"{FINAL} is a link: write the export's path in a plain {FINAL}")
     if not declared.is_file():
         return None
     named = declared.read_text().strip()
+    said = named.partition("\n")[0][:120]  # what an error repeats of it: one short line
     found = (folder / named).resolve()
     if not found.is_relative_to(folder.resolve()):
-        raise ToolError(f"{FINAL} names {named}, outside the project")
+        raise ToolError(f"{FINAL} names {said}, outside the project")
     if not named or not found.is_file():
-        raise ToolError(f"{FINAL} names {named or 'nothing'}: no file of the project")
+        raise ToolError(f"{FINAL} names {said or 'nothing'}: no file of the project")
     if found.suffix != output.suffix:
-        raise ToolError(f"{FINAL} names {named}: the stage delivers an {output.suffix} file")
+        raise ToolError(f"{FINAL} names {said}: the stage delivers an {output.suffix} file")
     # a revision starts from a copy of the last build (mtimes kept), final.txt and all: code or
     # inputs (public/ narration, timings) changed after the export mean the declared file is not
     # this build's video. The export is written last, so it is newer than all its inputs.
@@ -188,7 +192,7 @@ def _final(folder: Path, output: Path) -> Path | None:
     newer = (p for p in _files(folder) if _newer(p, made) and p.resolve() != found)
     if changed := next(newer, None):
         raise ToolError(
-            f"{FINAL} names {named}, but {changed.relative_to(folder)} changed after it: "
+            f"{FINAL} names {said}, but {changed.relative_to(folder)} changed after it: "
             f"export again, or delete {FINAL} to have the composition rendered"
         )
     return found

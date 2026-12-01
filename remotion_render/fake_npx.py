@@ -18,7 +18,7 @@ composition at 1500 frames, a render of `--frames=a-b` prints that many frames a
 the output naming the parts and audio its concat lists joined. `ffmpeg -i <video>` alone
 describes a 1080x1920 2 fps stream (none for a video of composition `Blind`), and decoding it to
 an image2pipe writes 125 tiny PNGs (62 s) to stdout, as contact sheets read. `still` writes a
-PNG to its output (`Slow` pauses 2 s first; `Broken` fails).
+PNG to its output (`Slow` pauses 60 s first, for a time limit to stop; `Broken` fails).
 """
 
 import json
@@ -76,7 +76,7 @@ if args[:1] == ["compositions"]:
 if args[:1] == ["still"]:
     assert (Path(args[1]) / "index.html").is_file(), args
     if args[2] == "Slow":
-        time.sleep(2)
+        time.sleep(60)
     if args[2] == "Broken":
         print(f"Error: No composition with the ID {args[2]} found.", flush=True)
         sys.exit(1)

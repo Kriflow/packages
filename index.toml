@@ -129,7 +129,7 @@ name = "remotion_render"
 description = "Renders a script with the Remotion CLI. Needs Node and a Remotion project."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "remotion_render"
-ref = "remotion_render-v1.2.0"
+ref = "remotion_render-v1.2.1"
 contract = 3
 permissions = [
   "network: localhost",

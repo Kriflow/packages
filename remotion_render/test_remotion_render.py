@@ -837,6 +837,7 @@ def test_the_render_job_checks_final_txt_again_before_it_delivers(tmp_path: Path
     rr._write(job, state)
     rr.run_job(job)
     assert rr._read(job)["status"] == "failed"
+    assert "fixable: final.txt names" in rr._read(job)["error"]
     assert "outside the project" in rr._read(job)["error"]
     assert not output.exists()
 
@@ -858,6 +859,9 @@ def test_a_revision_that_changed_src_after_the_declared_export_is_refused(
     with pytest.raises(ConnectorError, match="src/Main.tsx changed after final.txt"):
         connectors.run_stage(W, "run_1", "stage_2", config)
     assert not Path(config["params"]["output_path"]).exists()
+    # marked fixable: Kriflow sends it back to the build's session once (Kriflow/kriflow#651)
+    with pytest.raises(rr.ToolError, match="^fixable: final.txt names public/final.mp4, but"):
+        rr._final(project, Path(config["params"]["output_path"]))
 
 
 def test_a_revision_that_changed_public_after_the_declared_export_is_refused(

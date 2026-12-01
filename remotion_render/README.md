@@ -118,8 +118,10 @@ export, then `final.txt` last, is no input and never counts (issue 640). So rewr
 declares the export current against `src/`: a scene edited after the export and before `final.txt`
 is trusted. Root config (`package.json`, `remotion.config.ts`) and assets `src/` imports from other
 root folders are not counted either. The render job checks `final.txt` again right before it copies
-the file. An error repeats at most a short first line of `final.txt`. A call with `frames` is
-refused too: the declared file is the whole video, never a range of it.
+the file. An error repeats at most a short first line of `final.txt`. Each of these refusals says
+`fixable:`, so Kriflow sends it back to the build's own session once, to export again or fix
+`final.txt`, and calls the render again; a second refusal fails the stage (Kriflow/kriflow#651). A
+call with `frames` is refused too: the declared file is the whole video, never a range of it.
 
 ## Contact sheets
 

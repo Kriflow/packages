@@ -167,28 +167,35 @@ def _tail(log: Path) -> str:
     return "\n".join(text.strip().splitlines()[-TAIL:])
 
 
+def _fixable(said: str) -> ToolError:
+    """A refusal the build's own session can fix: Kriflow sends `said` back to it once, then
+    calls again (Kriflow/kriflow#651)."""
+    return ToolError(f"fixable: {said}")
+
+
 def _final(folder: Path, output: Path) -> Path | None:
-    """The file the project at `folder` declares final (FINAL), else None. Raises ToolError
-    for a declared file that is not there, leaves the project, is not the output's kind or is
-    stale: an asset of public/ changed after it, or code of src/ after final.txt."""
+    """The file the project at `folder` declares final (FINAL), else None. Raises ToolError,
+    marked fixable by the build (Kriflow/kriflow#651), for a declared file that is not there,
+    leaves the project, is not the output's kind or is stale: an asset of public/ changed after
+    it, or code of src/ after final.txt."""
     declared = folder / FINAL
     # a link (symbolic, or a hard link: a second name) would be read with this connector's
     # rights, not the session's, and echoed below or delivered
     if declared.is_symlink() or (declared.is_file() and declared.stat().st_nlink > 1):
-        raise ToolError(f"{FINAL} is a link: write the export's path in a plain {FINAL}")
+        raise _fixable(f"{FINAL} is a link: write the export's path in a plain {FINAL}")
     if not declared.is_file():
         return None
     named = declared.read_text().strip()
     said = named.partition("\n")[0][:120]  # what an error repeats of it: one short line
     found = (folder / named).resolve()
     if not found.is_relative_to(folder.resolve()):
-        raise ToolError(f"{FINAL} names {said}, outside the project")
+        raise _fixable(f"{FINAL} names {said}, outside the project")
     if not named or not found.is_file():
-        raise ToolError(f"{FINAL} names {said or 'nothing'}: no file of the project")
+        raise _fixable(f"{FINAL} names {said or 'nothing'}: no file of the project")
     if found.suffix != output.suffix:
-        raise ToolError(f"{FINAL} names {said}: the stage delivers an {output.suffix} file")
+        raise _fixable(f"{FINAL} names {said}: the stage delivers an {output.suffix} file")
     if found.stat().st_nlink > 1:
-        raise ToolError(f"{FINAL} names {said}, a hard link: export to a file of its own")
+        raise _fixable(f"{FINAL} names {said}, a hard link: export to a file of its own")
     # Freshness counts only what feeds the picture: Remotion's code (src/) and assets (public/),
     # the export and its own sidecar aside. A finish session writes its report, work files and
     # the composition that plays the export after it, then final.txt; none of those is an input.
@@ -206,11 +213,11 @@ def _final(folder: Path, output: Path) -> Path | None:
         # os.walk follows a root that is a link: listing one would show this connector's view
         # of another folder, and echo a name from it below
         if (folder / top).is_symlink():
-            raise ToolError(f"{top}/ is a link: make it a folder of the project")
+            raise _fixable(f"{top}/ is a link: make it a folder of the project")
         than = mark.stat().st_mtime_ns
         for path in _files(folder / top):
             if path.resolve() not in (found, sidecar) and _newer(path, than):
-                raise ToolError(
+                raise _fixable(
                     f"{FINAL} names {said}, but {path.relative_to(folder)} changed after "
                     f"{name}: export again, or delete {FINAL} to have the composition rendered"
                 )
@@ -637,7 +644,7 @@ def run_job(job: Path) -> None:
             try:  # checked again: the project may have changed since the call
                 final = _final(project, output)
                 if final is None:
-                    raise ToolError(f"{FINAL} is gone")
+                    raise _fixable(f"{FINAL} is gone")
                 shutil.copyfile(final, output)
             except (OSError, ToolError) as exc:
                 code, state["error"] = -1, f"could not deliver {state['final']}: {exc}"

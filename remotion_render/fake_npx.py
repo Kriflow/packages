@@ -16,8 +16,12 @@ other commands a GPU render runs: `bundle` writes an index.html, `compositions` 
 composition at 1500 frames, a render of `--frames=a-b` prints that many frames and writes its
 `--separate-audio-to` too (`Broken` fails only on a range holding frame 900), and `ffmpeg` writes
 the output naming the parts and audio its concat lists joined. `ffmpeg -i <video>` alone
-describes a 1080x1920 2 fps stream (none for a video of composition `Blind`), and decoding it to
-an image2pipe writes 125 tiny PNGs (62 s) to stdout, as contact sheets read. `still` writes a
+describes a 1080x1920 2 fps stream (none for a video of composition `Blind`; 1920x1080 at 30 fps
+for `Talk`, a long-form video), and decoding it to an image2pipe writes 125 tiny PNGs (62 s) to
+stdout, as contact sheets read (17921, 9:57, for `Talk`; none, exiting 0, for `Hollow`). Like
+Remotion 4.0.538, every command first checks the project's package versions: a project whose
+package.json pins a zod other than 4.5.4 gets the warning on stderr and its blank lines on
+stdout, ahead of anything the command writes there. `still` writes a
 PNG to its output (`Slow` pauses 60 s first, for a time limit to stop; `Broken` fails).
 """
 
@@ -47,17 +51,35 @@ def png(rgb: tuple[int, int, int], w: int = 4, h: int = 4) -> bytes:
     )
 
 
+ZOD = "4.5.4"
+"""The zod Remotion 4.0.538 requires."""
+manifest = Path("package.json")
+pinned = json.loads(manifest.read_text()) if manifest.is_file() else {}
+zod = {**pinned.get("dependencies", {}), **pinned.get("devDependencies", {})}.get("zod", ZOD)
+if zod != ZOD:  # Log.warn to stderr, its blank Log.info lines to stdout
+    print(
+        f"-------------\nVersion mismatch:\n  - zod: installed {zod}, required {ZOD}",
+        file=sys.stderr,
+    )
+    sys.stdout.write("\n\n\n")
+    sys.stdout.flush()
 if sys.argv[1:2] == ["ffmpeg"] and "-f" not in sys.argv:  # a probe: describe the stream
     video = Path(sys.argv[sys.argv.index("-i") + 1])
-    if '"Blind"' not in video.read_text():
+    if '"Talk"' in video.read_text():
+        print("  Stream #0:0: Video: h264 (High), yuv420p(tv), 1920x1080, 30 fps", file=sys.stderr)
+    elif '"Blind"' not in video.read_text():
         print(
             "  Stream #0:0: Video: h264 (High), yuv420p, 1080x1920, 2 fps, 2 tbr", file=sys.stderr
         )
     print("At least one output file must be specified", file=sys.stderr)
     sys.exit(1)
 if sys.argv[1:2] == ["ffmpeg"] and "image2pipe" in sys.argv:
-    for n in range(62 * 2 + 1):
-        sys.stdout.buffer.write(png((n % 256, 0, 0)))
+    made = Path(sys.argv[sys.argv.index("-i") + 1]).read_text()
+    if '"Talk"' in made:
+        frames = [png((n % 256, 0, 0), 16, 9) for n in range(17921)]
+    else:
+        frames = [] if '"Hollow"' in made else [png((n % 256, 0, 0)) for n in range(62 * 2 + 1)]
+    sys.stdout.buffer.write(b"".join(frames))
     sys.exit(0)
 print(f"fake remotion: {json.dumps(sys.argv[1:])}", flush=True)
 args = [a for a in sys.argv[1:] if not a.startswith("-")]

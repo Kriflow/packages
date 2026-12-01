@@ -76,6 +76,13 @@ def test_the_builder_knows_3d_is_available_and_how_to_keep_it_deterministic() ->
         assert must in system, must
 
 
+def test_the_builder_pins_the_versions_remotion_requires() -> None:
+    """A package at another version than Remotion requires (zod 4.1.12 where 4.5.4 is required)
+    makes every Remotion command warn first, render and decode alike (Kriflow/kriflow#645)."""
+    system = (HERE / MANIFEST["build_session"]["system"]).read_text()
+    assert "`pnpm exec remotion versions`" in system and "install the exact version" in system
+
+
 @pytest.mark.skipif(not shutil.which("pnpm"), reason="no pnpm here")
 def test_the_starter_builds_with_the_voice_first_example(tmp_path: Path) -> None:
     """The starter installs with pnpm, as the builder is told, at its package-lock.json's versions

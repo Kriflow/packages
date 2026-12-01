@@ -972,16 +972,53 @@ def test_a_render_leaves_contact_sheets_beside_its_video_and_names_them(
     assert "`short.contact_1.png`, `short.contact_2.png`" in text
 
 
-def test_contact_sheets_that_fail_never_fail_the_render(
-    tmp_path: Path, fake_npx: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_ten_minute_render_of_a_project_remotion_warns_about_still_gets_its_sheets(
+    tmp_path: Path, real: Connectors, fake_npx: Path
 ) -> None:
+    """Kriflow/kriflow#645: a 9:57 video at 30 fps (17921 frames) of a Template pinning zod
+    4.1.12, whose CLI puts blank lines on stdout ahead of the decoded PNGs. A frame every 60
+    kept: 299, nine full sheets and one of 29, each frame 320x180."""
+    from PIL import Image as Picture
+
+    (fake_npx / "package.json").write_text(json.dumps({"devDependencies": {"zod": "4.1.12"}}))
+    config = stage(tmp_path, fake_npx, "Talk")
+    call = real.run_stage(W, "run_1", "stage_2", config)
+    assert call.status == "done"
+    video = Path(config["params"]["output_path"])
+    names = [f"short.contact_{n}.png" for n in range(1, 11)]
+    assert sorted(p.name for p in video.parent.glob("*.contact_*.png")) == sorted(names)
+    with (
+        Picture.open(video.with_name(names[0])) as a,
+        Picture.open(video.with_name(names[-1])) as z,
+    ):
+        assert a.size == (6 * 320, 5 * (180 + 24))
+        assert z.size == (6 * 320, 5 * (180 + 24))  # 29 frames: five rows, the last of five
+        assert z.getpixel((4 * 320 + 5, 4 * (180 + 24) + 24 + 5))[0] == 17880 % 256  # 9:56
+        assert z.getpixel((5 * 320 + 5, 4 * (180 + 24) + 24 + 5)) == (0, 0, 0)  # no 30th
+    assert call.response is not None and call.response["contact_sheets"] == names
+    assert call.message == "rendered, with 10 contact sheets"
+    assert ", ".join(f"`{n}`" for n in names) in video.with_name("short.mp4.md").read_text()
+
+
+@pytest.mark.parametrize(
+    ("composition", "why"),
+    [("Blind", "ffmpeg named no video stream"), ("Hollow", "the decode gave no frames")],
+)
+def test_contact_sheets_that_fail_never_fail_the_render_and_say_so(
+    tmp_path: Path, fake_npx: Path, monkeypatch: pytest.MonkeyPatch, composition: str, why: str
+) -> None:
+    """The video stands, but its answer, its sidecar and its log say no sheets were made and
+    why, so a stage or gate reading them never takes the render for one with sheets."""
     monkeypatch.setattr(rr, "DEV", tmp_path / "dev")
-    job, _ = _here(tmp_path, fake_npx, "Blind")  # ffmpeg names no video stream
+    job, _ = _here(tmp_path, fake_npx, composition)
     state = json.loads(job.read_text())
     assert state["status"] == "done"
     assert not list(Path(state["output"]).parent.glob("*.contact_*.png"))
-    assert "No contact sheets: ffmpeg named no video stream" in Path(state["log"]).read_text()
-    assert "Contact sheets" not in Path(state["sidecar"]).read_text()
+    assert f"No contact sheets: {why}" in Path(state["log"]).read_text()
+    assert f"No contact sheets were made: {why}" in Path(state["sidecar"]).read_text()
+    answer = rr.remotion_render_status(str(job))
+    assert answer["contact_sheets"] == []
+    assert answer["message"] == f"rendered, but made no contact sheets: {why}"
 
 
 # Stills, as a Build Session calls them: the server confined to the build's stage

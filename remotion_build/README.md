@@ -25,7 +25,10 @@ package-lock.json keeps its versions. Every session shares one store, `<data dir
 with pnpm's global virtual store: a build's node_modules holds links into it, not copies (the
 sandbox mounts the build folder and the store apart, so hardlinks could not cross). The render
 reads the store (remotion_render's `permissions.folders`). A library's types there cannot see the
-project's `@types/react`, so the starter's tsconfig.json maps `react` to it in `paths`.
+project's `@types/react`, so the starter's tsconfig.json maps `react` to it in `paths`. The
+builder runs `pnpm exec remotion versions` after installing and pins every package it lists as
+wrong to the exact version it names (zod 4.5.4 for Remotion 4.0.538), since a mismatch makes
+every Remotion command warn first (Kriflow/kriflow#645).
 
 The render is remotion_render's `remotion_render` tool, called on the build folder with the
 composition (`[build_session]` `connector`, `tool` and `arguments`), so a world enables both

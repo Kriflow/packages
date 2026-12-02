@@ -110,7 +110,9 @@ folder, outside `build/`, so none should be there.
 
 blender_render's README holds it in full (`../blender_render/README.md`, The project contract).
 In short: `render.json` lists `fps`, `width`, `height`, the `shots` in order (an `id` and a
-`script` each), optional `quality` presets and an optional `finish` command. Each shot runs as
+`script` each), optional `quality` presets, an optional `check` command (run before any shot
+renders; a failing one is sent back to the session once, before the GPU is taken) and an optional
+`finish` command. Each shot runs as
 `blender -b --factory-startup -noaudio --python-exit-code 1 --python <script> -- <quality>` with
 `BLENDER_PROJECT`, `BLENDER_SHOT`, `BLENDER_SHOT_OUT`, `BLENDER_SHOT_QUALITY`,
 `BLENDER_SHOT_FRAMES` (empty for all frames) and `BLENDER_ASSETS`, and writes `frame_NNNN.png` at

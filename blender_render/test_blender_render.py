@@ -26,6 +26,7 @@ import fetch
 import pytest
 from mcp import Client, StdioServerParameters
 
+import kriflow_connectors
 from kriflow_connectors import (
     MIGRATIONS,
     ConnectorError,
@@ -40,6 +41,9 @@ from kriflow_kernel import MIGRATIONS as KERNEL_MIGRATIONS
 from kriflow_kernel.sqlite import connect, migrate
 
 HERE = Path(__file__).parent
+FIXABLE: type[ConnectorError] = getattr(kriflow_connectors, "Fixable", ConnectorError)
+"""What the core raises for a `fixable:` refusal (Kriflow/kriflow#651); a core before it has
+none and raises a plain ConnectorError."""
 VERSION = read_manifest(HERE)["version"]
 """The version this folder releases, so a release never reddens its own tests."""
 W = "w"
@@ -422,6 +426,32 @@ def test_a_failed_finish_step_leads_the_error_with_its_own_output(
     assert "Saved:" not in error and "Blender" not in error
 
 
+def test_a_failing_check_is_fixable_with_its_output_before_any_shot_renders(
+    tmp_path: Path, given: Given, path_tools: Path
+) -> None:
+    """Kriflow/kriflow#517: the project's check runs before the GPU; its failure goes back to the
+    build (fixable:, ADR 0035), and once it passes the shots render."""
+    connectors = given(McpTransport())
+    project = make_project(tmp_path / TEMPLATES / "short", finish=["python3", "tools/finish.py"])
+    gap = "import os, sys; print('sound gap at 4.2 s', os.environ['BLENDER_PROJECT']); sys.exit(3)"
+    spec = json.loads((project / "render.json").read_text())
+    (project / "render.json").write_text(json.dumps({**spec, "check": ["python3", "-c", gap]}))
+    config = stage(tmp_path, project)
+    output = Path(config["params"]["output_path"])
+    with pytest.raises(FIXABLE) as raised:
+        connectors.run_stage(W, "run_1", "stage_2", config)
+    error = str(raised.value)
+    assert "fixable: the project's check exited with 3" in error
+    assert f"sound gap at 4.2 s {project}" in error
+    if FIXABLE is not ConnectorError:
+        assert getattr(raised.value, "cause", "").startswith("the project's check exited with 3")
+    assert calls(output) == []  # no shot took the GPU
+    (project / "render.json").write_text(json.dumps({**spec, "check": ["python3", "-c", "1"]}))
+    again = stage(tmp_path, project, "stage_3")
+    assert connectors.run_stage(W, "run_1", "stage_3", again).status == "done"
+    assert len(calls(Path(again["params"]["output_path"]))) == 2
+
+
 @pytest.mark.parametrize(
     ("change", "problem"),
     [
@@ -434,6 +464,12 @@ def test_a_failed_finish_step_leads_the_error_with_its_own_output(
                 )
             ),
             "shot a: its script '../x.py' is not in the project",
+        ),
+        (
+            lambda p: (p / "render.json").write_text(
+                json.dumps({**json.loads((p / "render.json").read_text()), "check": "make"})
+            ),
+            "`check` must be a command",
         ),
     ],
 )

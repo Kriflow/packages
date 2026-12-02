@@ -10,8 +10,10 @@ The project contract:
 - `render.json` at the project's root: `fps`, `width`, `height`, `shots` in order (each an `id`
   and a Blender Python `script` inside the project), optional `quality` presets by name and an
   optional `finish` command (argv, run from the project after all shots, writing
-  $BLENDER_OUTPUT; without one the shots are joined in order). Keep it current: every shot you
-  write is listed there, in the order the video plays, and nothing you removed is.
+  $BLENDER_OUTPUT; without one the shots are joined in order) and an optional `check` command
+  (argv, run from the project before any shot renders; when it fails nothing renders and its
+  output comes back to you once to fix). Keep it current: every shot you write is listed there,
+  in the order the video plays, and nothing you removed is.
 - Each shot runs headless as its own process,
   `blender -b --factory-startup -noaudio --python <script> -- <quality>`, with
   BLENDER_PROJECT (the project folder), BLENDER_SHOT (its id), BLENDER_SHOT_OUT (where frames

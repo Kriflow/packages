@@ -99,8 +99,8 @@ def project_folder(project: str) -> Path:
 
 def load(folder: Path) -> dict[str, Any]:
     """The project's `render.json`, checked: shots each with a plain `id` and a `script` inside
-    the project, positive `fps`, `width` and `height`, `quality` presets by name and `finish` an
-    argv."""
+    the project, positive `fps`, `width` and `height`, `quality` presets by name, and `check` and
+    `finish` each an argv."""
     try:
         spec = json.loads((folder / "render.json").read_text())
     except FileNotFoundError:
@@ -126,11 +126,12 @@ def load(folder: Path) -> dict[str, Any]:
             raise ToolError(f"shot {sid}: its script {shot.get('script')!r} is not in the project")
     if not isinstance(spec.get("quality", {}), dict):
         raise ToolError("render.json's `quality` must be an object of presets by name")
-    finish = spec.get("finish")
-    if finish is not None and not (
-        isinstance(finish, list) and finish and all(isinstance(a, str) for a in finish)
-    ):
-        raise ToolError("render.json's `finish` must be a command, as a list of strings")
+    for key in ("check", "finish"):
+        argv = spec.get(key)
+        if argv is not None and not (
+            isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv)
+        ):
+            raise ToolError(f"render.json's `{key}` must be a command, as a list of strings")
     return spec
 
 
@@ -514,14 +515,31 @@ def stamp(folder: Path, spec: dict[str, Any], entry: dict[str, Any], quality: st
 
 def _render(state: dict[str, Any], log: IO[str]) -> None:
     """The shots in order, each skipped when its stamp and video are there, encoded to
-    `<stage>/shots/<id>.mp4`; then the finish command, or the shots joined, into the output, and
-    the shots' frames deleted. Raises RuntimeError naming what failed, frames kept."""
+    `<stage>/shots/<id>.mp4`, once the project's check command passes; then the finish command,
+    or the shots joined, into the output, and the shots' frames deleted. Raises RuntimeError
+    naming what failed, frames kept."""
     folder, output, quality = Path(state["project"]), Path(state["output"]), state["quality"]
     spec = load(folder)
     stage = output.parents[1]  # <stage>/artifacts/<output>
     frames, shots, cache = stage / "frames", stage / "shots", stage / "shader-cache"
     shots.mkdir(parents=True, exist_ok=True)
     fps, size = str(spec["fps"]), f"{spec['width']}:{spec['height']}"
+    # ffmpeg, ffprobe and a python3 (this package's) first on PATH
+    path = [str(Path(tool("ffmpeg")).parent), str(Path(sys.executable).parent)]
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join([*path, os.environ.get("PATH", "")]),
+        "BLENDER_PROJECT": str(folder),
+        "BLENDER_ASSETS": state["assets"],
+        "BLENDER_SHOTS": str(shots),
+        "BLENDER_RUN": str(stage.parent),
+        "BLENDER_OUTPUT": str(output),
+    }
+    if check := spec.get("check"):
+        # before any shot takes the GPU; a failure goes back to the build's session once
+        # (fixable:, Kriflow ADR 0035) with the check's own output, the first in the log
+        if (code := _run(check, folder, env, log)) != 0:
+            raise RuntimeError(f"fixable: the project's check exited with {code}")
     if not state["gpu"]:
         log.write(f"{NO_GPU}\n")
     total = len(spec["shots"])
@@ -552,17 +570,6 @@ def _render(state: dict[str, Any], log: IO[str]) -> None:
     log.write(f"{FINISHING}\n")
     log.flush()
     if finish := spec.get("finish"):
-        # ffmpeg, ffprobe and a python3 (this package's) first on PATH
-        path = [str(Path(tool("ffmpeg")).parent), str(Path(sys.executable).parent)]
-        env = {
-            **os.environ,
-            "PATH": os.pathsep.join([*path, os.environ.get("PATH", "")]),
-            "BLENDER_PROJECT": str(folder),
-            "BLENDER_ASSETS": state["assets"],
-            "BLENDER_SHOTS": str(shots),
-            "BLENDER_RUN": str(stage.parent),
-            "BLENDER_OUTPUT": str(output),
-        }
         state["finish_log"] = log.tell()  # a failure shows the finish's output, not the shots'
         code = _run(finish, folder, env, log)
         if code != 0:

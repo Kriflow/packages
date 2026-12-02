@@ -62,6 +62,7 @@ A project is a folder with a `render.json` at its root:
   "fps": 30, "width": 1080, "height": 1920,
   "shots": [{"id": "s01", "script": "shots/s01.py"}],
   "quality": {"draft": {}, "final": {}},
+  "check": ["python3", "tools/check.py"],
   "finish": ["python3", "tools/finish.py"]
 }
 ```
@@ -73,6 +74,12 @@ A project is a folder with a `render.json` at its root:
 - `quality` (optional): presets by name. The names are passed through to the shot (the default is
   `draft`); a render asking for a name the project does not list is refused. Without `quality` any
   plain name passes.
+- `check` (optional): a command (argv), run with the project as its working directory before any
+  shot renders, with the finish command's environment (below; `BLENDER_SHOTS` may still be empty).
+  When it exits non-zero nothing renders and the render is refused with `fixable: the project's
+  check exited with <code>` and the check's last 40 lines, so Kriflow sends it back to the
+  build's own session once to fix, then renders again (Kriflow/kriflow#517, ADR 0035). Put here
+  what needs no frames: a check a finish step would run after the whole render.
 - `finish` (optional): a command (argv), run with the project as its working directory after all
   shots. It must write the output video.
 

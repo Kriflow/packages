@@ -136,6 +136,8 @@ def chatterbox(
         seen.append(f"{request.url.host} {request.url.path}")
         if request.url.path == "/dev/captioned_speech":
             return httpx.Response(404)
+        if request.url.path == "/unload":
+            return httpx.Response(200, json={"unloaded": True})
         if request.url.path == "/v1/audio/speech":
             body = json.loads(request.content)
             if spoken is not None:
@@ -413,6 +415,41 @@ def test_each_request_to_a_gpu_engine_holds_a_gpu_slot_and_says_while_it_waits(
     assert capfd.readouterr().err.count(sp.WAITING) == 1  # the next request found it free
     assert (notes[0]["run"], notes[0]["package"]) == ("run_7", "speech")
     assert not list(gpu.glob("waiting/*.json")) and not (gpu / "0.holder").exists()
+
+
+def test_a_gpu_engine_keeps_the_slot_for_all_its_takes_and_unloads_before_letting_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kriflow/kriflow#515: a render that takes the gpu Slot must find the card free, so the Slot
+    is held from the first request to the engine on the GPU to its last, never let go between
+    takes while its models stay loaded, and the engine is asked to unload them before it is."""
+    gpu = tmp_path / "gpu"
+    gpu.mkdir()
+    monkeypatch.setenv("KRIFLOW_RESOURCE_GPU", str(gpu))
+    monkeypatch.setenv("KRIFLOW_RESOURCE_GPU_SLOTS", "1")
+    monkeypatch.setenv("SPEECH_GPU_ENGINES", "http://b")
+    seen: list[str] = []
+    free: list[bool] = []
+    engine = chatterbox(seen)
+
+    def watched(request: httpx.Request) -> httpx.Response:
+        with open(gpu / "0.lock", "a") as render:  # a render trying for the Slot meanwhile
+            try:
+                fcntl.flock(render, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                free.append(True)
+            except BlockingIOError:
+                free.append(False)
+        return engine(request)
+
+    with engines(b=watched) as http:
+        sp.voice_run(http, sp.parse_script(SCRIPT), ["http://b"])
+        assert seen[-1] == "b /unload" and len(free) > 3 and not any(free)
+        seen.clear()
+        free.clear()
+        sp.effect_run(http, sp.effect_takes({}, "Mmmh"), ["http://b"])
+    assert seen[-1] == "b /unload" and not any(free)
+    with open(gpu / "0.lock", "a") as render:
+        fcntl.flock(render, fcntl.LOCK_EX | fcntl.LOCK_NB)  # let go once done
 
 
 def test_when_every_engine_fails_the_error_names_each() -> None:

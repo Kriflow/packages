@@ -10,6 +10,10 @@ POST /v1/align         form fields `file` (audio) and `text`: {"timestamps": [{"
                        "end_time"}]}, the shape Kokoro-FastAPI's captioned speech returns, each
                        word of the text timed, and `heard`, the words Whisper heard in that shape,
                        so a caller can tell what was never said
+POST /unload           drops both Chatterbox models now, as an idle unload does: the speech
+                       connector asks before it lets the gpu Slot go, so a render holding it next
+                       gets the GPU memory (Kriflow/kriflow#515). {"unloaded": bool}; a take in
+                       progress, or CHATTERBOX_IDLE_UNLOAD 0, keeps them
 GET  /health           ok once the server is up, with `loaded` (the models in memory), the
                        delivery `tags` Turbo understands written in brackets in the input, as
                        "[whispering] Who sleeps?", `clips: true`, since it takes a reference clip,
@@ -27,6 +31,7 @@ seconds, once per burst of takes).
 import gc
 import hashlib
 import io
+import math
 import os
 import tempfile
 import threading
@@ -119,6 +124,11 @@ def unload_idle(now: float | None = None) -> bool:
 
 
 app = FastAPI(title="speech-chatterbox", lifespan=lifespan)
+
+
+@app.post("/unload")
+def unload() -> dict[str, bool]:
+    return {"unloaded": unload_idle(now=math.inf)}
 
 
 class Speech(BaseModel):

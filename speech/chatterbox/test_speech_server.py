@@ -3,6 +3,7 @@ once per clip, a request without one speaks its built-in voice, and model "chatt
 full model with its delivery settings. The real model is checked by test_speech_smoke."""
 
 import io
+import time
 import wave
 from typing import Any
 
@@ -164,6 +165,20 @@ def test_idle_unload_waits_for_a_take_in_progress(
     with server.tts_lock:
         assert not server.unload_idle(now=100.0)
     assert server.unload_idle(now=100.0)
+
+
+def test_unload_frees_the_models_at_once_unless_kept_forever(
+    monkeypatch: pytest.MonkeyPatch, full: Turbo
+) -> None:
+    """Kriflow/kriflow#515: the connector asks before it lets the gpu Slot go, so the render
+    that takes it next finds the GPU memory free; CHATTERBOX_IDLE_UNLOAD 0 still keeps them."""
+    client = TestClient(server.app)
+    monkeypatch.setattr(server, "IDLE_UNLOAD", 0.0)
+    assert client.post("/unload").json() == {"unloaded": False}
+    monkeypatch.setattr(server, "IDLE_UNLOAD", 3600.0)
+    monkeypatch.setattr(server, "last_used", time.monotonic())  # a take just now
+    assert client.post("/unload").json() == {"unloaded": True}
+    assert "tts" not in server.models and "full" not in server.models and not server.voices
 
 
 class Asr:

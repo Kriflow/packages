@@ -18,10 +18,12 @@ Connectors page, shared by every world or per world.
 A second Setting, **Engines on the GPU** (`gpu_engines`, `SPEECH_GPU_ENGINES`), names which of
 them run on this host's GPU; it defaults to Chatterbox's URLs (`http://localhost:8881`,
 `http://chatterbox:8881`, `http://chatterbox-gpu:8881`). The package declares the `gpu`
-Resource (Kriflow ADR 0030) and holds one of its Slots around each request to such an engine,
-so a voice and a Blender or Remotion render never fight over the card's memory: while a render
-holds it, the request waits, `Waiting for the GPU` in the package's stderr, and the run page
-names who holds it. An engine off the list (Kokoro, a remote one) never waits.
+Resource (Kriflow ADR 0030) and holds one of its Slots around all of a stage's requests to such
+an engine, so a voice and a Blender or Remotion render never fight over the card's memory: while a
+render holds it, the stage waits, `Waiting for the GPU` in the package's stderr, and the run page
+names who holds it. Before letting the Slot go it asks the engine to drop its models (`POST
+/unload`, Chatterbox from speech 1.3.11; rebuild the engine after upgrading), so the render that
+takes it next gets the whole card. An engine off the list (Kokoro, a remote one) never waits.
 
 Upgrading from V1, where it was an environment variable of the app: the start that first installs
 the package copies a `SPEECH_ENDPOINTS` set in the app's environment into this shared Setting, so

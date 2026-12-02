@@ -21,9 +21,10 @@ Only this connector gives `voices/` a meaning; to the core the schema is opaque.
 It is a Connector Package (ADR 0019): `kriflow-connector.toml` beside it is everything Kriflow
 knows of it, including the engines as a Setting and a Service whose health the core polls.
 
-An engine `SPEECH_GPU_ENGINES` lists runs on the GPU the renders share: each request to it holds
-a Slot of the gpu Resource (Kriflow ADR 0030), so a voice and a Blender render never fight over
-video memory.
+An engine `SPEECH_GPU_ENGINES` lists runs on the GPU the renders share: all of a run's requests to
+it hold one Slot of the gpu Resource (Kriflow ADR 0030), and before letting it go the connector
+asks the engine to drop its models (`POST /unload`), so a render that takes the Slot next gets
+the video memory too (Kriflow/kriflow#515).
 """
 
 import base64
@@ -180,6 +181,23 @@ def _slot(resource: str, waits: Callable[[], None]) -> Iterator[None]:
         if waiting:
             waiting.close()
             mine.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def _gpu(http: httpx.Client, base: str, on_gpu: bool) -> Iterator[None]:
+    """For an engine `on_gpu`, a gpu Slot held around all its requests, and its models dropped
+    (`POST /unload`) before the Slot is let go: a resident model outside the lock left a render
+    holding it about 1 of 8 GB (Kriflow/kriflow#515). An engine without /unload is left to its
+    own idle unload."""
+    if not on_gpu:
+        yield
+        return
+    with _slot("gpu", _waits):
+        try:
+            yield
+        finally:
+            with contextlib.suppress(httpx.HTTPError):
+                http.post(f"{base}/unload", timeout=60)
 
 
 VOICES = "voices"
@@ -951,9 +969,10 @@ def voice_run(
     failures, on_gpu = [], gpu_engines()
     for base in engines:
         try:
-            tags, spoke, own, clip, options = _speaker(http, base, voice, voices)
-            take = _taker(http, base, own, clip, options, base in on_gpu, _ear(http, engines))
-            return base, spoke, options, [_scene_take(sc, tags, seed, take) for sc in scenes]
+            with _gpu(http, base, base in on_gpu):
+                tags, spoke, own, clip, options = _speaker(http, base, voice, voices)
+                take = _taker(http, base, own, clip, options, _ear(http, engines))
+                return base, spoke, options, [_scene_take(sc, tags, seed, take) for sc in scenes]
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             failures.append(f"{base}: {type(exc).__name__}: {exc}")
     raise ToolError("no speech engine voiced the script. " + "; ".join(failures))
@@ -965,15 +984,13 @@ def _taker(
     own: str,
     clip: bytes | None,
     options: dict[str, Any],
-    on_gpu: bool,
     ear: Callable[[bytes, str], Stamps | None],
 ) -> Callable[[str, str, int | None], tuple[bytes, Stamps, Stamps | None]]:
-    """How `_scene_take` voices a part on the engine at `base` (`_take`), holding a gpu Slot when
-    it is `on_gpu`; a captioned engine's take is heard by the `ear`."""
+    """How `_scene_take` voices a part on the engine at `base` (`_take`); a captioned engine's
+    take is heard by the `ear`."""
 
     def take(say: str, text: str, seed: int | None) -> tuple[bytes, Stamps, Stamps | None]:
-        with _slot("gpu", _waits) if on_gpu else contextlib.nullcontext():
-            audio, stamps, heard = _take(http, base, say, text, own, seed, clip, options)
+        audio, stamps, heard = _take(http, base, say, text, own, seed, clip, options)
         return audio, stamps, heard if heard is not None else ear(audio, text)
 
     return take
@@ -1270,32 +1287,32 @@ def effect_run(
     failures, on_gpu = [], gpu_engines()
     for base in engines:
         try:
-            _, spoke, own, clip, options = _speaker(http, base, voice, voices or [])
-            made, seeds, warnings = [], [], []
-            for n, take in enumerate(takes, 1):
-                tried: list[tuple[int, int, bytes]] = []
-                for seed in range(take["seed"], take["seed"] + TRIES):
-                    body: dict[str, Any] = {"model": "tts-1", "input": take["text"],
-                                            "response_format": "wav", **options,
-                                            "seed": seed}  # fmt: skip
-                    if own:
-                        body["voice"] = own
-                    with _slot("gpu", _waits) if base in on_gpu else contextlib.nullcontext():
+            with _gpu(http, base, base in on_gpu):
+                _, spoke, own, clip, options = _speaker(http, base, voice, voices or [])
+                made, seeds, warnings = [], [], []
+                for n, take in enumerate(takes, 1):
+                    tried: list[tuple[int, int, bytes]] = []
+                    for seed in range(take["seed"], take["seed"] + TRIES):
+                        body: dict[str, Any] = {"model": "tts-1", "input": take["text"],
+                                                "response_format": "wav", **options,
+                                                "seed": seed}  # fmt: skip
+                        if own:
+                            body["voice"] = own
                         samples, rate = decode(_speak(http, base, body, clip))
-                    settings = {k: take[k] for k in ("speed", "room", "cut")}
-                    out = process(samples, rate, take["pitch"], **settings)
-                    tried.append((len(out), seed, encode(out, rate)))
-                    if len(out) >= (take["min_length"] or 0) * rate:
-                        break
-                else:
-                    long = f"min_length {take['min_length']:g} s"
-                    warnings.append(f"take {n} stays under {long} after {TRIES} tries")
-                _, seed, audio = max(tried, key=lambda t: t[0])
-                made.append(audio)
-                seeds.append(seed)
-            for take, seed in zip(takes, seeds, strict=True):
-                take["seed"] = seed  # the seed that made the kept take
-            return base, spoke, options, made, warnings
+                        settings = {k: take[k] for k in ("speed", "room", "cut")}
+                        out = process(samples, rate, take["pitch"], **settings)
+                        tried.append((len(out), seed, encode(out, rate)))
+                        if len(out) >= (take["min_length"] or 0) * rate:
+                            break
+                    else:
+                        long = f"min_length {take['min_length']:g} s"
+                        warnings.append(f"take {n} stays under {long} after {TRIES} tries")
+                    _, seed, audio = max(tried, key=lambda t: t[0])
+                    made.append(audio)
+                    seeds.append(seed)
+                for take, seed in zip(takes, seeds, strict=True):
+                    take["seed"] = seed  # the seed that made the kept take
+                return base, spoke, options, made, warnings
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             failures.append(f"{base}: {type(exc).__name__}: {exc}")
     raise ToolError("no speech engine voiced the effect. " + "; ".join(failures))

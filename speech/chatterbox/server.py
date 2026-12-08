@@ -19,6 +19,9 @@ GET  /health           ok once the server is up, with `loaded` (the models in me
                        "[whispering] Who sleeps?", `clips: true`, since it takes a reference clip,
                        and the `models` it serves
 
+A take that runs out of GPU memory is answered 503 with "out of GPU memory: <the error>", its
+cache given back; the speech connector unloads the models and asks again, the same voice.
+
 faster-whisper loads at start; Turbo loads on the first take. Chatterbox runs on an NVIDIA GPU
 (CUDA) or the Apple GPU (MPS) when there is one, else on the CPU; faster-whisper runs on the CPU.
 
@@ -110,17 +113,27 @@ def unload_idle(now: float | None = None) -> bool:
         models.pop("tts", None)
         models.pop("full", None)
         voices.clear()
-        gc.collect()
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except ImportError:
-            pass
+        free_gpu()
         return True
     finally:
         tts_lock.release()
+
+
+def free_gpu() -> None:
+    """Give the memory torch caches back to the GPU."""
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
+
+def out_of_memory(exc: BaseException) -> bool:
+    """Whether torch ran out of GPU memory: CUDA's OutOfMemoryError, or MPS's RuntimeError."""
+    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
 
 
 app = FastAPI(title="speech-chatterbox", lifespan=lifespan)
@@ -186,6 +199,8 @@ def conditioned(tts: Any, clip: bytes | None, model: str = "tts") -> None:
             try:
                 tts.prepare_conditionals(f.name)
             except (AssertionError, RuntimeError, ValueError) as exc:
+                if out_of_memory(exc):
+                    raise
                 raise HTTPException(400, f"the reference clip cannot be used: {exc}") from exc
         voices[key] = tts.conds
     tts.conds = voices[key]
@@ -221,16 +236,22 @@ def speak(req: Speech, clip: bytes | None) -> Response:
     settings = ("exaggeration", "cfg_weight", "temperature") if full else ("temperature",)
     kwargs = {k: v for k in settings if (v := getattr(req, k)) is not None}
     global last_used
-    with tts_lock:
-        last_used = time.monotonic()
-        tts = full_model() if full else turbo_model()
-        conditioned(tts, clip, "full" if full else "tts")
-        if req.seed is not None:
-            import torch
+    try:
+        with tts_lock:
+            last_used = time.monotonic()
+            tts = full_model() if full else turbo_model()
+            conditioned(tts, clip, "full" if full else "tts")
+            if req.seed is not None:
+                import torch
 
-            torch.manual_seed(req.seed)
-        samples = np.asarray(tts.generate(req.input, **kwargs)).reshape(-1)
-        last_used = time.monotonic()
+                torch.manual_seed(req.seed)
+            samples = np.asarray(tts.generate(req.input, **kwargs)).reshape(-1)
+            last_used = time.monotonic()
+    except RuntimeError as exc:
+        if not out_of_memory(exc):
+            raise
+        free_gpu()
+        raise HTTPException(503, f"out of GPU memory: {exc}") from exc
     pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:

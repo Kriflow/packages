@@ -303,9 +303,16 @@ them:
   longer in the catalog speaks the default, with a warning.
 - Per engine: an engine whose `/health` says `"clips": true` (the Chatterbox service) gets the
   clip as an upload; an engine that lists the preset in `GET /v1/audio/voices` (Kokoro-FastAPI)
-  gets the preset. When the engine a run falls back to cannot speak the chosen voice, it speaks
-  the catalog entry it can that shares the most tags with it, else its default, and
-  `timings.json` records which voice spoke.
+  gets the preset. An engine that cannot speak the chosen voice is passed over: the run falls
+  back only to an engine that speaks that same voice (a starter voice, with its clip and its
+  preset, does on both), else fails naming the voice; no other voice ever speaks in its place
+  (since speech 1.3.12; before, the catalog entry sharing the most tags, else the engine's
+  default, spoke). `timings.json` records which voice spoke.
+- Out of GPU memory: a Chatterbox take that runs out answers 503 "out of GPU memory" (rebuild the
+  engine after upgrading; an older one answers a plain 500). The connector unloads the engine's
+  models (`POST /unload`) and asks again in the same voice after 5, 15 and 45 s; out of memory
+  once more, the stage fails saying so and naming the voice, never falling back to another
+  engine, so the run can be retried as it is (since speech 1.3.12).
 - Starter voices without recording anyone: `uv run --project speech python
   speech/voices.py <world id> [presets...]` (in Docker, `docker compose exec api sh -c
   'cd /data/packages/speech/<version> && .venv/bin/python voices.py <world id>'`) has Kokoro

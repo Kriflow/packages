@@ -18,6 +18,11 @@ connector answers its `script` type for that world with a `voice` to choose from
 that cannot speak that voice is passed over, never heard in another (`_speaker`). An engine out
 of GPU memory has its models unloaded and is asked again, in the same voice, after OOM_WAITS; still
 out of memory, the stage fails (`_post`).
+
+`speed` (params.speed) paces the speech: each line's sound is played that many times as fast at
+the same pitch (`tempo`, ffmpeg's atempo), its word times scaled with it; the pauses stay as the
+script says. Neither engine takes a pace of its own (Chatterbox Turbo has none), so it is done here,
+the same for every engine.
 Only this connector gives `voices/` a meaning; to the core the schema is opaque.
 
 It is a Connector Package (ADR 0019): `kriflow-connector.toml` beside it is everything Kriflow
@@ -39,6 +44,8 @@ import math
 import os
 import re
 import secrets
+import shutil
+import subprocess
 import sys
 import time
 import tomllib
@@ -595,6 +602,43 @@ def match(
     return spans
 
 
+SPEED = (0.5, 2.0)
+"""The pace a script may be spoken at, as params.speed: 0.94 about 6% slower."""
+
+
+def ffmpeg() -> str | None:
+    """The ffmpeg imageio-ffmpeg installs beside the package, else one on PATH."""
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except (ImportError, RuntimeError):
+        return shutil.which("ffmpeg")
+
+
+def tempo(samples: array, rate: int, speed: float) -> array:
+    """16-bit mono `samples` played `speed` times as fast at the same pitch: ffmpeg's atempo
+    (WSOLA). Raises ValueError when there is no ffmpeg or it fails."""
+    exe = ffmpeg()
+    if exe is None:
+        raise ValueError("speed needs ffmpeg: none beside the package or on PATH")
+    raw = ["-f", "s16le", "-ar", str(rate), "-ac", "1"]
+    data = array("h", samples)
+    if sys.byteorder == "big":
+        data.byteswap()
+    done = subprocess.run(
+        [exe, "-v", "error", *raw, "-i", "pipe:0", "-af", f"atempo={speed}", *raw, "pipe:1"],
+        input=data.tobytes(),
+        capture_output=True,
+    )
+    if done.returncode:
+        raise ValueError(f"ffmpeg could not change the speed: {done.stderr.decode()[-300:]}")
+    out = array("h", done.stdout[: len(done.stdout) // 2 * 2])
+    if sys.byteorder == "big":
+        out.byteswap()
+    return out
+
+
 def decode(wav: bytes) -> tuple[array, int]:
     """The first channel's 16-bit samples and the rate. Counts the frames itself: a streamed
     WAV (Kokoro's) declares a bogus length. Raises ValueError."""
@@ -980,6 +1024,7 @@ def voice_run(
     voice: str = "",
     seed: int | None = None,
     voices: list[dict[str, Any]] | None = None,
+    speed: float = 1.0,
 ) -> tuple[str, str | None, dict[str, Any], list[tuple[bytes, dict[str, Any]]]]:
     """Every scene's take and timings from the first engine that voices them all, the voice
     that spoke and the options it spoke with, sent only with a clip, since an engine that speaks
@@ -995,7 +1040,8 @@ def voice_run(
             with _gpu(http, base, base in on_gpu):
                 tags, spoke, own, clip, options = _speaker(http, base, voice, voices)
                 take = _taker(http, base, own, clip, options, _ear(http, engines))
-                return base, spoke, options, [_scene_take(sc, tags, seed, take) for sc in scenes]
+                made = [_scene_take(sc, tags, seed, take, speed) for sc in scenes]
+                return base, spoke, options, made
         except OutOfMemory as exc:
             raise _out_of_memory(exc, voice) from exc
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
@@ -1032,6 +1078,7 @@ def _scene_take(
     tags: set[str],
     seed: int | None,
     take: Callable[[str, str, int | None], tuple[bytes, Stamps, Stamps | None]],
+    speed: float = 1.0,
 ) -> tuple[bytes, dict[str, Any]]:
     """A scene's take and its timings, voiced by `take` (say, text, seed: the audio, the words
     of `text` timed, the words heard or None) part by part (`parts`). Each part is heard back
@@ -1100,9 +1147,16 @@ def _scene_take(
             a = max(0.0, first - LEAD_IN)
             b = min(len(samples) / rate, last + TAIL)
             at = len(out) / rate
-            stamps += [(w, at + min(max(s - a, 0.0), b - a), at + min(max(e - a, 0.0), b - a))
+            sound = samples[int(a * rate) : int(b * rate)]
+            k = 1.0
+            if speed != 1 and sound:
+                paced = tempo(sound, rate, speed)
+                sound, k = paced, len(paced) / len(sound)
+
+            span = b - a
+            stamps += [(w, at + k * min(max(s - a, 0.0), span), at + k * min(max(e - a, 0.0), span))
                        for w, s, e in timed]  # fmt: skip
-            out.extend(samples[int(a * rate) : int(b * rate)])
+            out.extend(sound)
         bounds.append((begin / rate, len(out) / rate))
         if li < len(scene["lines"]):
             out.extend([0] * round(line["pause_after"] * rate))
@@ -1444,6 +1498,7 @@ def speech(
     frontmatter: dict[str, Any] | None = None,
     assets_path: str = "",
     effect: dict[str, Any] | None = None,
+    speed: float = 1.0,
 ) -> dict[str, Any]:
     """With `effect`, the vocal-effect mode (`voice_effect`): the input is the utterance unless
     the effect names its `text`. Otherwise the script is `input` (or the first of `inputs`).
@@ -1463,6 +1518,10 @@ def speech(
             f"engines must be among SPEECH_ENDPOINTS ({', '.join(configured)}): {foreign}"
         )
     text = script.read_text()
+    if not SPEED[0] <= speed <= SPEED[1]:
+        raise ToolError(f"speed must be from {SPEED[0]} to {SPEED[1]}, got {speed}")
+    if effect is not None and speed != 1:
+        raise ToolError("an effect takes its pace as effect.speed, not params.speed")
     if effect is not None:
         utterance = effect_utterance(text)
         return voice_effect(effect, utterance, Path(output_path), order, voice, seed, assets_path)
@@ -1478,7 +1537,7 @@ def speech(
         warnings.append(f"the script's voice {asked} is not in the world's catalog")
         asked = ""
     with _client() as http:
-        engine, spoke, options, takes = voice_run(http, scenes, order, asked, seed, voices)
+        engine, spoke, options, takes = voice_run(http, scenes, order, asked, seed, voices, speed)
     warnings += dict.fromkeys(w for _, t in takes for w in t["check"]["warnings"])
     out = Path(output_path)
     folder = out.parent / "narration"
@@ -1493,6 +1552,7 @@ def speech(
         "chosen": asked or None,
         "options": options,
         "seed": seed,
+        "speed": speed,
         "warnings": warnings,
         "takes": [t for _, t in takes],
     }

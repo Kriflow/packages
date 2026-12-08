@@ -1252,7 +1252,9 @@ def test_the_installed_package_answers_over_stdio_in_its_sandbox(tmp_path: Path)
 
     # the preview a gate shows comes over stdio too, and a saved stage is checked through it
     shown = connectors.publish_preview("w", stage(hashtags="#owls"), {"description": "Owls."})
-    assert shown is not None and (shown["connector"], shown["problems"]) == ("meta", [])
+    # its only problem the core's own since Kriflow/kriflow#674: no Setup in this test
+    setup_gap = "meta needs its Setup on the Connectors page: meta"
+    assert shown is not None and (shown["connector"], shown["problems"]) == ("meta", [setup_gap])
     assert (values(shown)["caption"], values(shown)["hashtags"]) == ("Owls.", "#owls")
     assert connectors.stage_problems("w", stage(visibility="draft")) == [
         "Instagram: Instagram has no drafts; a draft is Facebook's only"

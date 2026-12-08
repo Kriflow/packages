@@ -108,7 +108,7 @@ def kokoro(seen: list[str], fail: bool = False) -> Callable[[httpx.Request], htt
         body = json.loads(request.content)
         seen.append(f"{request.url.host} {request.url.path} {body['input']}")
         if fail and "hedgehog" in body["input"]:
-            return httpx.Response(500, text="out of memory")
+            return httpx.Response(500, text="Internal Server Error")
         audio, stamps = said(body["input"])
         stamps += [("?", stamps[-1][2], stamps[-1][2] + 0.05)]  # its punctuation tokens
         return httpx.Response(
@@ -1062,9 +1062,14 @@ def voiced(
     clips: bool = False,
     presets: list[str] | None = None,
     fail: bool = False,
+    oom: int = 0,
+    unloads: list[str] | None = None,
 ) -> Callable[[httpx.Request], httpx.Response]:
     """An engine that records each speech request's voice and reference clip. With `clips` it
-    takes a reference; with `presets` it lists them as Kokoro-FastAPI's voices."""
+    takes a reference; with `presets` it lists them as Kokoro-FastAPI's voices. Its first `oom`
+    speech requests run out of GPU memory, as the Chatterbox server answers one; each
+    `POST /unload` goes in `unloads`."""
+    left = [oom]
 
     def handle(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -1075,6 +1080,9 @@ def voiced(
             return httpx.Response(200, json={"voices": listed}) if presets else httpx.Response(404)
         if path == "/dev/captioned_speech":
             return httpx.Response(404)
+        if path == "/unload":
+            (unloads if unloads is not None else []).append(request.url.host)
+            return httpx.Response(200, json={"unloaded": True})
         if path == "/v1/align":  # hears every word
             stamps = json_stamps(said(form_text(request))[1])
             return httpx.Response(200, json={"timestamps": stamps, "heard": stamps})
@@ -1090,6 +1098,9 @@ def voiced(
         else:
             heard = json.loads(request.content)
         seen.append({"host": request.url.host, **heard})
+        if left[0]:
+            left[0] -= 1
+            return httpx.Response(503, json={"detail": OOM})
         return httpx.Response(500) if fail else httpx.Response(200, content=SPOKEN)
 
     return handle
@@ -1115,28 +1126,83 @@ def test_a_preset_goes_to_an_engine_that_has_it(assets: Path) -> None:
     assert all("reference" not in s for s in seen)
 
 
-def test_a_fallback_engine_without_the_voice_speaks_the_one_sharing_most_tags(
-    assets: Path,
-) -> None:
+def test_a_fallback_engine_without_the_chosen_voice_never_speaks_another(assets: Path) -> None:
+    """The cloner failing, Kokoro cannot speak narrator (a clip): the run fails rather than
+    voicing heart, which shares a tag, or Kokoro's default (until speech 1.3.12 it did)."""
     voices, _ = sp.catalog(str(assets))
     seen: list[dict[str, Any]] = []
     cloner, kokoro_ = voiced(seen, clips=True, fail=True), voiced(seen, presets=["af_heart"])
-    with engines(c=cloner, k=kokoro_) as http:
+    with engines(c=cloner, k=kokoro_) as http, pytest.raises(ToolError) as err:
+        sp.voice_run(
+            http, sp.parse_script(SCRIPT), ["http://c", "http://k"], "narrator", voices=voices
+        )
+    assert "http://k: ValueError: cannot speak the voice narrator" in str(err.value)
+    assert [s["host"] for s in seen] == ["c"]  # k was never asked to speak
+
+
+def test_an_engine_that_cannot_speak_the_chosen_voice_is_refused(assets: Path) -> None:
+    voices, _ = sp.catalog(str(assets))
+    seen: list[dict[str, Any]] = []
+    with engines(c=voiced(seen, clips=True)) as http, pytest.raises(ToolError, match="puck"):
+        sp.voice_run(http, sp.parse_script(SCRIPT), ["http://c"], "puck", voices=voices)
+    assert seen == []
+
+
+def test_a_fallback_engine_that_has_the_chosen_voice_speaks_it(assets: Path) -> None:
+    voices, _ = sp.catalog(str(assets))
+    seen: list[dict[str, Any]] = []
+    broken = voiced(seen, presets=["af_heart"], fail=True)
+    with engines(a=broken, k=voiced(seen, presets=["af_heart"])) as http:
+        engine, spoke, _, _ = sp.voice_run(
+            http, sp.parse_script(SCRIPT), ["http://a", "http://k"], "heart", voices=voices
+        )
+    assert (engine, spoke) == ("http://k", "heart")
+    assert [s["voice"] for s in seen] == ["af_heart"] * 4
+
+
+OOM = "CUDA out of memory. Tried to allocate 20.00 MiB"
+
+
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The seconds the connector slept, without sleeping."""
+    slept: list[float] = []
+    monkeypatch.setattr(sp.time, "sleep", slept.append)
+    return slept
+
+
+def test_an_engine_out_of_gpu_memory_unloads_and_retries_the_same_voice(
+    assets: Path, waits: list[float]
+) -> None:
+    voices, _ = sp.catalog(str(assets))
+    seen: list[dict[str, Any]] = []
+    unloads: list[str] = []
+    cloner = voiced(seen, clips=True, oom=2, unloads=unloads)
+    with engines(c=cloner, k=voiced(seen, presets=["af_heart"])) as http:
         engine, spoke, _, _ = sp.voice_run(
             http, sp.parse_script(SCRIPT), ["http://c", "http://k"], "narrator", voices=voices
         )
-    # narrator is a clip; k takes none, so heart speaks: it shares "warm" with narrator
-    assert (engine, spoke) == ("http://k", "heart")
-    assert [s["host"] for s in seen] == ["c", "k", "k", "k"] and seen[1]["voice"] == "af_heart"
+    assert (engine, spoke) == ("http://c", "narrator")
+    assert [s["host"] for s in seen] == ["c"] * 5 and all(s["reference"] == CLIP for s in seen)
+    assert waits == list(sp.OOM_WAITS[:2]) and unloads == ["c", "c"]
 
 
-def test_an_engine_with_no_voice_sharing_a_tag_speaks_its_default(assets: Path) -> None:
+def test_an_engine_still_out_of_gpu_memory_fails_the_run_naming_the_voice(
+    assets: Path, waits: list[float]
+) -> None:
+    """Never Kokoro's voice in its place: the run fails, to be retried as it is."""
     voices, _ = sp.catalog(str(assets))
     seen: list[dict[str, Any]] = []
-    with engines(c=voiced(seen, clips=True)) as http:
-        _, spoke, _, _ = sp.voice_run(http, sp.parse_script(SCRIPT), ["http://c"], "puck",
-                                   voices=voices)  # fmt: skip
-    assert spoke is None and all("voice" not in s and "reference" not in s for s in seen)
+    cloner = voiced(seen, clips=True, oom=99)
+    with engines(c=cloner, k=voiced(seen, presets=["af_heart"])) as http:
+        with pytest.raises(ToolError) as err:
+            sp.voice_run(
+                http, sp.parse_script(SCRIPT), ["http://c", "http://k"], "narrator", voices=voices
+            )
+    message = str(err.value)
+    assert "out of GPU memory" in message and "narrator" in message and OOM in message
+    assert [s["host"] for s in seen] == ["c"] * (len(sp.OOM_WAITS) + 1)
+    assert waits == list(sp.OOM_WAITS)
 
 
 def speak(tmp_path: Path, assets: Path, script: str, voice: str = "") -> dict[str, Any]:
@@ -1386,15 +1452,31 @@ def test_an_effect_falls_back_to_the_next_engine(
     tmp_path: Path, assets: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[dict[str, Any]] = []
-    broken, good = voiced(seen, clips=True, fail=True), voiced(seen, presets=["af_heart"])
+    broken, good = voiced(seen, presets=["af_heart"], fail=True), voiced(seen, presets=["af_heart"])
     monkeypatch.setenv("SPEECH_ENDPOINTS", "http://c,http://k")
     monkeypatch.setattr(sp, "_client", lambda: engines(c=broken, k=good))
-    answer = effect(tmp_path, assets, {"takes": 2}, voice="narrator")
+    answer = effect(tmp_path, assets, {"takes": 2}, voice="heart")
     assert (answer["engine"], answer["voice"]) == ("http://k", "heart")
     assert [s["host"] for s in seen] == ["c", "k", "k"]
+    with pytest.raises(ToolError, match="cannot speak the voice narrator"):
+        effect(tmp_path, assets, {}, voice="narrator")  # never heart in its place
     monkeypatch.setattr(sp, "_client", lambda: engines(c=broken, k=broken))
     with pytest.raises(ToolError, match="no speech engine voiced the effect"):
         effect(tmp_path, assets, {})
+
+
+def test_an_effect_out_of_gpu_memory_fails_never_in_another_voice(
+    tmp_path: Path, assets: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    seen: list[dict[str, Any]] = []
+    cloner = voiced(seen, clips=True, oom=99)
+    monkeypatch.setenv("SPEECH_ENDPOINTS", "http://c,http://k")
+    monkeypatch.setattr(
+        sp, "_client", lambda: engines(c=cloner, k=voiced(seen, presets=["af_heart"]))
+    )
+    with pytest.raises(ToolError, match="out of GPU memory voicing narrator"):
+        effect(tmp_path, assets, {}, voice="narrator")
+    assert {s["host"] for s in seen} == {"c"} and len(waits) == len(sp.OOM_WAITS)
 
 
 def test_a_take_shorter_than_min_length_is_voiced_again_with_the_next_seed(

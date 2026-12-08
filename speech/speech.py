@@ -14,8 +14,10 @@ scene's take.
 
 A world's voices are its `voices/` Owned Folder, clips voices.json describes (`catalog`): the
 connector answers its `script` type for that world with a `voice` to choose from
-(`speech_types`), and voices each script in the voice its stage or the script names, as each
-engine can (`resolve`).
+(`speech_types`), and voices each script in the voice its stage or the script names: an engine
+that cannot speak that voice is passed over, never heard in another (`_speaker`). An engine out
+of GPU memory has its models unloaded and is asked again, in the same voice, after OOM_WAITS; still
+out of memory, the stage fails (`_post`).
 Only this connector gives `voices/` a meaning; to the core the schema is opaque.
 
 It is a Connector Package (ADR 0019): `kriflow-connector.toml` beside it is everything Kriflow
@@ -527,20 +529,37 @@ def usable(voice: dict[str, Any], clips: bool, presets: set[str]) -> bool:
     return bool(voice["clip"] and clips) or voice["preset"] in presets
 
 
-def resolve(
-    chosen: dict[str, Any], voices: list[dict[str, Any]], clips: bool, presets: set[str]
-) -> dict[str, Any] | None:
-    """The catalog voice that speaks on an engine: the chosen one when it can, else the one it
-    can that shares the most tags with it, else None, the engine's default."""
-    if usable(chosen, clips, presets):
-        return chosen
+OOM_WAITS = (5.0, 15.0, 45.0)
+"""Seconds waited before each new try of a request an engine answered out of GPU memory, its
+models unloaded first (`POST /unload`); out of memory once more after the last, the stage fails."""
 
-    def shared(v: dict[str, Any]) -> int:
-        return len(set(v["tags"]) & set(chosen["tags"]))
 
-    can = [v for v in voices if usable(v, clips, presets)]
-    best = max(can, key=shared, default=None)
-    return best if best is not None and shared(best) > 0 else None
+class OutOfMemory(RuntimeError):
+    """An engine still out of GPU memory after every try (OOM_WAITS)."""
+
+
+def _post(http: httpx.Client, base: str, path: str, **kw: Any) -> httpx.Response:
+    """The engine's answer to a POST of `path`, asked again after each of OOM_WAITS while it runs
+    out of GPU memory (a 5xx saying "out of memory"), its models unloaded first so the next try
+    finds the memory free. Raises OutOfMemory when the last try runs out too."""
+    for wait in (*OOM_WAITS, None):
+        r = http.post(f"{base}{path}", **kw)
+        if r.status_code < 500 or "out of memory" not in r.text.lower():
+            return r
+        if wait is None:
+            tries = len(OOM_WAITS) + 1
+            raise OutOfMemory(f"{base} ran out of GPU memory {tries} times: {r.text.strip()[:300]}")
+        with contextlib.suppress(httpx.HTTPError):
+            http.post(f"{base}/unload", timeout=60)
+        time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
+def _out_of_memory(exc: OutOfMemory, voice: str) -> ToolError:
+    return ToolError(
+        f"{exc}; out of GPU memory voicing {voice or 'the engine default voice'}. No other engine"
+        " or voice was used in its place: retry the run once the GPU has memory free"
+    )
 
 
 def _norm(word: str) -> str:
@@ -660,11 +679,11 @@ def take_timings(
 def _speak(http: httpx.Client, base: str, body: dict[str, Any], clip: bytes | None) -> bytes:
     """The engine's `/v1/audio/speech` of `body`, with a `clip` going up as `reference`."""
     if clip is None:
-        r = http.post(f"{base}/v1/audio/speech", json=body)
+        r = _post(http, base, "/v1/audio/speech", json=body)
     else:
         form = {k: str(v) for k, v in body.items()}
         files = {"reference": ("reference.wav", clip, "audio/wav")}
-        r = http.post(f"{base}/v1/audio/speech", data=form, files=files)
+        r = _post(http, base, "/v1/audio/speech", data=form, files=files)
     r.raise_for_status()
     return r.content
 
@@ -695,7 +714,7 @@ def _take(
         body["seed"] = seed
     r = None
     if clip is None:
-        r = http.post(f"{base}/dev/captioned_speech", json={**body, "stream": False})
+        r = _post(http, base, "/dev/captioned_speech", json={**body, "stream": False})
     if r is not None and r.status_code != 404:
         r.raise_for_status()
         answer = r.json()
@@ -933,7 +952,8 @@ def _speaker(
 ) -> tuple[set[str], str | None, str, bytes | None, dict[str, Any]]:
     """How the engine at `base` speaks `voice`: the tags it hears, the voice that speaks (a
     catalog name, the engine's own, or None for its default), the engine voice to ask for, the
-    clip to send and the options with it (`resolve`)."""
+    clip to send and the options with it. Raises ValueError when `voice` is a catalog voice the
+    engine cannot speak (`usable`): no other voice speaks in its place."""
     health = _get(http, f"{base}/health")
     tags, clips = _words(health.get("tags")), health.get("clips") is True
     chosen = next((v for v in voices if v["name"] == voice), None)
@@ -945,10 +965,12 @@ def _speaker(
         if any(v["preset"] for v in voices)
         else set()
     )
-    speaker = resolve(chosen, voices, clips, presets)
-    if speaker and speaker["clip"] and clips:
-        return tags, speaker["name"], "", Path(speaker["clip"]).read_bytes(), speaker["options"]
-    return tags, (speaker or {}).get("name"), (speaker or {}).get("preset") or "", None, {}
+    if not usable(chosen, clips, presets):
+        need = "takes clips" if chosen["clip"] else f"has the preset {chosen['preset']}"
+        raise ValueError(f"cannot speak the voice {voice}: it needs an engine that {need}")
+    if chosen["clip"] and clips:
+        return tags, voice, "", Path(chosen["clip"]).read_bytes(), chosen["options"]
+    return tags, voice, chosen["preset"], None, {}
 
 
 def voice_run(
@@ -962,9 +984,10 @@ def voice_run(
     """Every scene's take and timings from the first engine that voices them all, the voice
     that spoke and the options it spoke with, sent only with a clip, since an engine that speaks
     a preset (Kokoro) knows no Chatterbox model. `voice` names one of the catalog's `voices`,
-    resolved per engine (`resolve`), or else is the engine's own voice; "" is the engine's
-    default. Every part is heard back (`_scene_take`). Raises ToolError naming each engine's
-    failure, or the first part an engine did not say whole in TRIES tries."""
+    spoken only by an engine that can (`_speaker`), or else is the engine's own voice; "" is the
+    engine's default. Every part is heard back (`_scene_take`). Raises ToolError naming each
+    engine's failure, the first part an engine did not say whole in TRIES tries, or an engine
+    still out of GPU memory (`_post`), with no other engine tried."""
     voices = voices or []
     failures, on_gpu = [], gpu_engines()
     for base in engines:
@@ -973,6 +996,8 @@ def voice_run(
                 tags, spoke, own, clip, options = _speaker(http, base, voice, voices)
                 take = _taker(http, base, own, clip, options, _ear(http, engines))
                 return base, spoke, options, [_scene_take(sc, tags, seed, take) for sc in scenes]
+        except OutOfMemory as exc:
+            raise _out_of_memory(exc, voice) from exc
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             failures.append(f"{base}: {type(exc).__name__}: {exc}")
     raise ToolError("no speech engine voiced the script. " + "; ".join(failures))
@@ -1283,7 +1308,7 @@ def effect_run(
     voices a script: the engine, the voice that spoke, its options, each take's WAV and a
     warning for each take that stayed under its `min_length`. A take under it is voiced again
     with the next seed, up to TRIES times, and the longest kept, its seed in its settings.
-    Raises ToolError naming each engine's failure."""
+    Raises ToolError naming each engine's failure, or an engine still out of GPU memory."""
     failures, on_gpu = [], gpu_engines()
     for base in engines:
         try:
@@ -1313,6 +1338,8 @@ def effect_run(
                 for take, seed in zip(takes, seeds, strict=True):
                     take["seed"] = seed  # the seed that made the kept take
                 return base, spoke, options, made, warnings
+        except OutOfMemory as exc:
+            raise _out_of_memory(exc, voice) from exc
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             failures.append(f"{base}: {type(exc).__name__}: {exc}")
     raise ToolError("no speech engine voiced the effect. " + "; ".join(failures))
@@ -1478,8 +1505,6 @@ def speech(
     ]
     seconds = round(sum(t["duration"] for t in timings["takes"]), 1)
     said = f" in {spoke}" if spoke else ""
-    if asked and spoke != asked:
-        said += f" (chosen {asked}, which {engine} cannot speak)"
     return {
         "output": str(out),
         "engine": engine,

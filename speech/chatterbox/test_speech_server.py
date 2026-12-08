@@ -211,3 +211,19 @@ def test_align_times_every_word_of_the_text_and_says_which_it_heard(
         {"word": "Who", "start_time": 0.0, "end_time": 0.4},
         {"word": "sleeps?", "start_time": 0.4, "end_time": 0.9},
     ]
+
+
+def test_a_take_out_of_gpu_memory_is_answered_503_saying_so(
+    turbo: Turbo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So the connector unloads and asks again in the same voice, never one 500 like any other."""
+
+    def oom(text: str, **settings: float) -> list[list[float]]:
+        raise RuntimeError("CUDA out of memory. Tried to allocate 20.00 MiB")
+
+    freed: list[bool] = []
+    monkeypatch.setattr(turbo, "generate", oom)
+    monkeypatch.setattr(server, "free_gpu", lambda: freed.append(True))
+    r = TestClient(server.app).post("/v1/audio/speech", json={"input": "Who sleeps?"})
+    assert r.status_code == 503 and freed == [True]
+    assert r.json()["detail"].startswith("out of GPU memory: CUDA out of memory")

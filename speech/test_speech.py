@@ -363,6 +363,64 @@ def test_the_first_engine_voices_every_scene_with_its_own_word_times() -> None:
     assert hook["check"] == {"coverage": 1.0, "retries": 0, "warnings": []}
 
 
+def test_speed_stretches_each_line_and_its_word_times_but_not_the_pauses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At speed 0.8 every line's sound lasts 1.25 times as long (`tempo`, faked here: it pads),
+    its words' times scaled with it; the pause between lines stays what the script says."""
+    stretched: list[float] = []
+
+    def tempo(samples: array, rate: int, speed: float) -> array:
+        stretched.append(speed)
+        return samples + samples[: round(len(samples) / speed) - len(samples)]
+
+    monkeypatch.setattr(sp, "tempo", tempo)
+    runs = []
+    for speed in (1.0, 0.8):
+        with engines(a=kokoro([]), b=chatterbox([])) as http:
+            runs.append(sp.voice_run(http, sp.parse_script(SCRIPT), ["http://a"], speed=speed)[3])
+    assert stretched == [0.8] * 3  # once per line, never at 1.0
+    for a, b in zip(runs[0][0][1]["lines"], runs[1][0][1]["lines"], strict=True):
+        assert b["cut_out"] - b["cut_in"] == pytest.approx(
+            1.25 * (a["cut_out"] - a["cut_in"]), abs=0.002
+        )
+        for wa, wb in zip(a["words"], b["words"], strict=True):
+            at_a, at_b = wa["startMs"] - 1000 * a["cut_in"], wb["startMs"] - 1000 * b["cut_in"]
+            assert at_b == pytest.approx(1.25 * at_a, abs=2)
+    first, second = runs[1][0][1]["lines"]
+    assert second["cut_in"] - first["cut_out"] == pytest.approx(0.5, abs=0.002)  # its pause
+
+
+@pytest.mark.skipif(not sp.ffmpeg(), reason="no ffmpeg")
+def test_tempo_changes_the_length_and_keeps_the_pitch() -> None:
+    samples, rate = sp.decode(wav([(2.0, True)]))  # a 220 Hz tone
+
+    def hz(x: array) -> float:
+        mid = x[len(x) // 4 : 3 * len(x) // 4]
+        crossings = sum(1 for a, b in zip(mid, mid[1:], strict=False) if a < 0 <= b)
+        return crossings / (len(mid) / rate)
+
+    for speed in (0.9, 1.25):
+        out = sp.tempo(samples, rate, speed)
+        assert len(out) / rate == pytest.approx(2.0 / speed, abs=0.03)
+        assert hz(out) == pytest.approx(220, rel=0.03)
+
+
+def test_the_speed_is_recorded_and_one_out_of_range_or_with_an_effect_is_refused(
+    tmp_path: Path, assets: Path, one_engine: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sp, "tempo", lambda samples, rate, speed: samples)
+    source = tmp_path / "script.md"
+    source.write_text(SCRIPT)
+    out = tmp_path / "timings.json"
+    sp.speech("k", str(out), str(source), speed=0.94, assets_path=str(assets))
+    assert json.loads(out.read_text())["speed"] == 0.94
+    with pytest.raises(ToolError, match="speed"):
+        sp.speech("k", str(out), str(source), speed=3, assets_path=str(assets))
+    with pytest.raises(ToolError, match="effect.speed"):
+        sp.speech("k", str(out), str(source), speed=0.9, effect={}, assets_path=str(assets))
+
+
 def test_a_failing_engine_redoes_the_whole_run_on_the_next_so_voices_never_mix() -> None:
     seen: list[str] = []
     with engines(a=kokoro(seen, fail=True), b=chatterbox(seen)) as http:
@@ -840,10 +898,14 @@ def test_a_speech_stage_is_checked_for_its_script_output_and_params(
     jsonschema.validate(effect, sp.MANIFEST["params"]["properties"]["effect"])
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({"pitch": -13}, sp.MANIFEST["params"]["properties"]["effect"])
-    assert connectors.stage_problems("w", {"calls": "speech", "params": {"speed": 2}}) == [
+    ok = {**ok, "input": "script.md", "params": {"speed": 0.94}}
+    assert connectors.stage_problems("w", ok) == []
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(2.5, sp.MANIFEST["params"]["properties"]["speed"])
+    assert connectors.stage_problems("w", {"calls": "speech", "params": {"pace": 2}}) == [
         f"speech needs an input, {sp.MANIFEST['inputs'][0]['description']}",
         f"speech needs an output, {sp.MANIFEST['outputs'][0]['description']}",
-        "speech does not take params.speed",
+        "speech does not take params.pace",
     ]
 
 

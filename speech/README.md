@@ -182,6 +182,12 @@ its Setup, a JSON schema of its params, inputs, outputs, the `script` type, its 
   `params.engines`, which may only reorder or narrow that list, since the script is sent there);
   when one fails, the whole run is redone on the next, so one video never mixes two voices.
   `seed` goes to the engine; the voice is resolved per engine (Voices, below).
+- `params.speed` (0.5 to 2, default 1) paces the speech: each line is played that many times as
+  fast at the same pitch (ffmpeg's `atempo`, the ffmpeg imageio-ffmpeg installs beside the
+  package), its word times and cut points scaled with it, the pauses between lines unchanged.
+  Chatterbox Turbo has no pace of its own, so it is done in the connector for every engine;
+  `timings.json` records it. A take at about 165 words a minute lands near 153 at `0.92`. Since
+  speech 1.4.0; an effect keeps its own `effect.speed`.
 - Word times come with the speech when the engine serves Kokoro-FastAPI's
   `/dev/captioned_speech`, else from its `/v1/align`. Either way they are matched back to the
   script, whose spelling wins; words the engine missed or merged share the gap between their

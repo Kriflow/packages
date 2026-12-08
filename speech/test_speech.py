@@ -105,6 +105,8 @@ def kokoro(seen: list[str], fail: bool = False) -> Callable[[httpx.Request], htt
             return httpx.Response(200, json={"status": "ok"})  # no tags
         if request.url.path == "/v1/align":
             return httpx.Response(404)  # Kokoro-FastAPI has no aligner
+        if request.url.path == "/v1/audio/voices":
+            return httpx.Response(200, json={"voices": [{"id": "af_heart", "name": "af_heart"}]})
         body = json.loads(request.content)
         seen.append(f"{request.url.host} {request.url.path} {body['input']}")
         if fail and "hedgehog" in body["input"]:
@@ -1222,6 +1224,34 @@ def test_a_fallback_engine_that_has_the_chosen_voice_speaks_it(assets: Path) -> 
     assert [s["voice"] for s in seen] == ["af_heart"] * 4
 
 
+def test_an_engine_s_own_voice_goes_only_to_an_engine_that_lists_it(assets: Path) -> None:
+    """A voice outside the catalog (Kokoro's af_heart) is never sent to an engine that does not
+    list it: Chatterbox, which lists none, would speak its default (until speech 1.4.1 it did)."""
+    voices, _ = sp.catalog(str(assets))
+    seen: list[dict[str, Any]] = []
+    cloner, kokoro_ = voiced(seen, clips=True), voiced(seen, presets=["af_heart"])
+    with engines(c=cloner, k=kokoro_) as http:
+        engine, spoke, _, _ = sp.voice_run(
+            http, sp.parse_script(SCRIPT), ["http://c", "http://k"], "af_heart", voices=voices
+        )
+        assert (engine, spoke) == ("http://k", "af_heart")
+        assert [s["host"] for s in seen] == ["k"] * 3 and {s["voice"] for s in seen} == {"af_heart"}
+        with pytest.raises(ToolError) as err:
+            sp.voice_run(http, sp.parse_script(SCRIPT), ["http://c"], "af_heart", voices=voices)
+        assert "http://c: ValueError: cannot speak the voice af_heart" in str(err.value)
+        with pytest.raises(ToolError, match="cannot speak the voice nobody"):
+            sp.voice_run(http, sp.parse_script(SCRIPT), ["http://c", "http://k"], "nobody")
+    assert len(seen) == 3  # neither refusal reached an engine's speech
+
+
+def test_an_effect_in_a_voice_no_engine_lists_is_refused(
+    tmp_path: Path, assets: Path, one_engine: list[dict[str, Any]]
+) -> None:
+    with pytest.raises(ToolError, match="cannot speak the voice nobody"):
+        effect(tmp_path, assets, {}, voice="nobody")
+    assert one_engine == []
+
+
 OOM = "CUDA out of memory. Tried to allocate 20.00 MiB"
 
 
@@ -1279,7 +1309,7 @@ def speak(tmp_path: Path, assets: Path, script: str, voice: str = "") -> dict[st
 @pytest.fixture
 def one_engine(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     seen: list[dict[str, Any]] = []
-    handler = voiced(seen, clips=True, presets=["af_heart", "am_puck"])
+    handler = voiced(seen, clips=True, presets=["af_heart", "am_puck", "af_bella"])
     monkeypatch.setenv("SPEECH_ENDPOINTS", "http://e")
     monkeypatch.setattr(sp, "_client", lambda: engines(e=handler))
     return seen

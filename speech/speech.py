@@ -996,19 +996,24 @@ def _speaker(
 ) -> tuple[set[str], str | None, str, bytes | None, dict[str, Any]]:
     """How the engine at `base` speaks `voice`: the tags it hears, the voice that speaks (a
     catalog name, the engine's own, or None for its default), the engine voice to ask for, the
-    clip to send and the options with it. Raises ValueError when `voice` is a catalog voice the
-    engine cannot speak (`usable`): no other voice speaks in its place."""
+    clip to send and the options with it. Raises ValueError when the engine cannot speak `voice`:
+    a catalog voice it cannot (`usable`), or another name it does not list in
+    `GET /v1/audio/voices` (Chatterbox lists none and would speak its default). No other voice
+    speaks in its place."""
     health = _get(http, f"{base}/health")
     tags, clips = _words(health.get("tags")), health.get("clips") is True
     chosen = next((v for v in voices if v["name"] == voice), None)
-    if chosen is None:
-        return tags, voice or None, voice, None, {}
+    if not voice:
+        return tags, None, "", None, {}
     # an engine has a preset when it lists it, as Kokoro-FastAPI's voices do
-    presets = (
-        voice_names(_get(http, f"{base}/v1/audio/voices").get("voices"))
-        if any(v["preset"] for v in voices)
-        else set()
-    )
+    presets = voice_names(_get(http, f"{base}/v1/audio/voices").get("voices"))
+    if chosen is None:
+        if voice not in presets:
+            raise ValueError(
+                f"cannot speak the voice {voice}: it is not in the world's catalog and the engine"
+                " does not list it"
+            )
+        return tags, voice, voice, None, {}
     if not usable(chosen, clips, presets):
         need = "takes clips" if chosen["clip"] else f"has the preset {chosen['preset']}"
         raise ValueError(f"cannot speak the voice {voice}: it needs an engine that {need}")

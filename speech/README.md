@@ -305,7 +305,9 @@ them:
   a typed field, so it shows on the script's approval gate and in the script's frontmatter. The
   planner is told the world's voices.
 - Selection order: the speech stage's `params.voice` wins (a catalog name, else an engine's own
-  voice as before), then the script's `voice`, then the engine's default. A script voice no
+  voice, spoken only by an engine that lists it in `GET /v1/audio/voices`, as Kokoro-FastAPI
+  does; Chatterbox lists none, so it is passed over, never speaking its default instead, since
+  speech 1.4.1), then the script's `voice`, then the engine's default. A script voice no
   longer in the catalog speaks the default, with a warning.
 - Per engine: an engine whose `/health` says `"clips": true` (the Chatterbox service) gets the
   clip as an upload; an engine that lists the preset in `GET /v1/audio/voices` (Kokoro-FastAPI)

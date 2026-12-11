@@ -1257,9 +1257,18 @@ OOM = "CUDA out of memory. Tried to allocate 20.00 MiB"
 
 @pytest.fixture
 def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """The seconds the connector slept, without sleeping."""
+    """The seconds the connector slept, without sleeping. `time` is shared, so another
+    thread's sleep (a server or a test left running) still sleeps and is not counted."""
     slept: list[float] = []
-    monkeypatch.setattr(sp.time, "sleep", slept.append)
+    real = sp.time.sleep
+
+    def nap(seconds: float) -> None:
+        if threading.current_thread() is threading.main_thread():
+            slept.append(seconds)
+        else:
+            real(seconds)
+
+    monkeypatch.setattr(sp.time, "sleep", nap)
     return slept
 
 

@@ -888,10 +888,14 @@ def insights(gone: tuple[str, ...] = (), unpermitted: tuple[str, ...] = ()) -> A
         if path.endswith("insights") and platform in unpermitted:
             return httpx.Response(403, json={"error": UNPERMITTED})
         if thing in gone:
-            return httpx.Response(400, json={"error": {"message": "no such object", "code": 100}})
+            # Meta types nearly every error OAuthException, a missing field included
+            gone_error = {"message": "(#100) Tried accessing nonexisting field (video_insights)"}
+            error = {**gone_error, "type": "OAuthException", "code": 100}
+            return httpx.Response(400, json={"error": error})
         if path.endswith("/insights") and q["metric"] == IG_METRICS:
             if thing == "m2":  # a photo post: Meta refuses the Reels-only metrics
-                return httpx.Response(400, json={"error": {"message": "bad metric", "code": 100}})
+                bad = {"message": "bad metric", "type": "OAuthException", "code": 100}
+                return httpx.Response(400, json={"error": bad})
             views = {"name": "views", "values": [{"value": {"m1": 7, "m3": 1}[thing]}]}
             reach = {"name": "reach", "values": [{"value": 6}]}
             watch = {"name": "ig_reels_avg_watch_time", "values": [{"value": 8250}]}

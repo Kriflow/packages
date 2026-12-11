@@ -10,8 +10,8 @@ token made from a long-lived user token never expires, so it is kept with no exp
 refreshed. With several such Pages the `page` Setting (META_PAGE) names one by name or ID.
 
 Every later call starts with that Page token as META_ACCESS_TOKEN and reads the Page ID and its
-Instagram account ID with it (`account`). An answer that the token is invalid (code 190, or an
-OAuthException) fails the tool with `auth_failed`, which marks the field for sign-in again.
+Instagram account ID with it (`account`). An answer that the token is invalid (code 190) fails
+the tool with `auth_failed`, which marks the field for sign-in again.
 
 `preview` answers the fields a publish stage will post and every problem that would stop it,
 each Platform's named; the core shows them at the gate and sends back what was confirmed. The
@@ -156,8 +156,9 @@ def _error(response: httpx.Response, what: str) -> ToolError:
         kind = Unpermitted
     else:
         kind = ToolError
-    if detail.get("code") == 190 or detail.get("type") == "OAuthException":
-        # the core marks the account for sign-in again
+    if detail.get("code") == 190:
+        # only 190 is a dead token: Meta types nearly every error OAuthException (a missing
+        # field, a permission, a rate limit), and the core marks the account for sign-in again
         return kind(f"auth_failed: {what} failed, Meta refused the sign-in: {message}")
     return kind(f"{what} failed ({response.status_code}): {message}")
 

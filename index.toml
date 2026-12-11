@@ -92,7 +92,7 @@ name = "meta"
 description = "Posts Reels to Instagram and a Facebook Page through the Graph API, reads the comments of an Instagram post, replies to one and deletes its own."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "meta"
-ref = "meta-v1.5.0"
+ref = "meta-v1.5.1"
 contract = 3
 permissions = [
   "network: graph.facebook.com",

@@ -1,0 +1,410 @@
+"""The eleven connector against a fake ElevenLabs (a local HTTP server): no real key is read and
+no request leaves the machine. First the quote, the money guard, retries and the key, in the
+core's environment; then the whole flow (quote, design, takes, assemble) over stdio MCP from the
+package's own environment, synced here without the whisper extra; then, opt-in, Whisper's word
+timing on a fixture whose word starts are known (ELEVEN_TEST_WHISPER=1, the model on disk)."""
+
+import base64
+import http.server
+import io
+import json
+import math
+import os
+import shutil
+import struct
+import subprocess
+import threading
+import wave
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import anyio
+import eleven as el
+import pytest
+from mcp import Client, StdioServerParameters
+from mcp.server.mcpserver.exceptions import ToolError
+
+from kriflow_connectors import setup
+from kriflow_connectors.packages import read_manifest
+
+HERE = Path(__file__).parent
+SECRET = "sk-test-SECRET-5d1e"
+SCRIPT = {
+    "name": "toaster",
+    "language": "en",
+    "respell": {"Toastmaster": "Toast-master"},
+    "cast": {
+        "N": {"saved": "narrator"},
+        "T": {"description": "a tinny, cheerful kitchen appliance voice", "seed": 31},
+    },
+    "lines": [
+        {"line": "N1", "who": "N", "text": "Every morning the Toastmaster waits.", "tag": "flat"},
+        {"line": "T1", "who": "T", "text": "Push the lever!", "tag": "eager", "gap": 0.5},
+        {"line": "N2", "who": "N", "text": "Nobody pushes it.", "gap": 0.4},
+        {"line": "T2", "who": "T", "text": "Please, anyone, push it now.", "gap": 0.6},
+    ],
+    "tail": 0.5,
+}
+
+
+def tones(lengths: list[float], gap: float = 0.4, rate: int = 24000) -> bytes:
+    """A WAV of tone bursts (each a line said) between silences, as a take or a preview."""
+    frames: list[int] = [0] * int(rate * 0.2)
+    for n in lengths:
+        frames += [int(9000 * math.sin(2 * math.pi * 220 * i / rate)) for i in range(int(rate * n))]
+        frames += [0] * int(rate * gap)
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(rate)
+        w.writeframes(struct.pack(f"<{len(frames)}h", *frames))
+    return b.getvalue()
+
+
+class Fake(http.server.BaseHTTPRequestHandler):
+    """ElevenLabs as the connector calls it. `state` sets the account and failures and records
+    every request."""
+
+    state: dict[str, Any] = {}
+
+    def _send(self, code: int, data: Any) -> None:
+        body = json.dumps(data).encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("character-cost", str(self.state.get("cost", 0)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        self.state["seen"].append(("GET", self.path, None))
+        if self.headers.get("xi-api-key") != SECRET:
+            return self._send(401, {"detail": f"invalid_api_key {self.headers.get('xi-api-key')}"})
+        if self.state.get("no_user_read"):
+            return self._send(401, {"detail": {"status": "missing_permissions user_read"}})
+        self._send(200, {"character_count": 1000, "character_limit": self.state["limit"]})
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.state["seen"].append(("POST", self.path, body))
+        if self.headers.get("xi-api-key") != SECRET:
+            return self._send(401, {"detail": f"bad key {self.headers.get('xi-api-key')}"})
+        if self.state.get("fail_after") is not None:
+            if self.state["fail_after"] == 0:
+                return self._send(500, {"detail": "busy"})
+            self.state["fail_after"] -= 1
+        if self.path.startswith("/v1/text-to-voice/design"):
+            # the designed voice's two lines, said twice (the text was repeated to 100 chars)
+            audio = base64.b64encode(tones([1.2, 0.6, 1.2, 0.6])).decode()
+            previews = [{"generated_voice_id": f"g{i}", "audio_base_64": audio} for i in range(3)]
+            return self._send(200, {"previews": previews})
+        audio = base64.b64encode(tones([0.8])).decode()
+        self._send(200, {"audio_base64": audio, "alignment": {"characters": []}})
+
+    def log_message(self, *a: Any) -> None:
+        pass
+
+
+@pytest.fixture
+def api(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    Fake.state = {"seen": [], "limit": 100000}
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}"
+    monkeypatch.setenv("ELEVENLABS_API_URL", url)
+    monkeypatch.setenv(el.KEY_ENV, SECRET)
+    Fake.state["url"] = url
+    yield Fake.state
+    srv.shutdown()
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> dict[str, str]:
+    """A world's assets with its saved voices, a script and a stage's output path."""
+    assets = tmp_path / "assets"
+    (assets / el.VOICES).mkdir(parents=True)
+    voices = {"narrator": {"name": "Narrator", "voice_id": "vid-narrator"}}
+    (assets / el.VOICES / "voices.json").write_text(json.dumps(voices))
+    script = tmp_path / "script" / "voice.json"
+    script.parent.mkdir()
+    script.write_text(json.dumps(SCRIPT))
+    out = tmp_path / "stage" / "artifacts"
+    return {"assets_path": str(assets), "input_path": str(script), "out": str(out)}
+
+
+def paid(seen: list) -> list:
+    return [s for s in seen if s[0] == "POST"]
+
+
+def no_secret_in(folder: Path) -> None:
+    for f in folder.rglob("*"):
+        if f.is_file():
+            assert SECRET.encode() not in f.read_bytes(), f
+
+
+def test_the_quote_counts_characters_as_voice_eleven_and_spends_nothing(api, world) -> None:
+    out = Path(world["out"]) / "quote.json"
+    q = el.eleven(
+        output_path=str(out), input_path=world["input_path"], assets_path=world["assets_path"]
+    )
+    design = len(el.design_text([SCRIPT["lines"][1], SCRIPT["lines"][3]], SCRIPT["respell"])[0])
+    n1 = len("[flat] Every morning the Toast-master waits.")  # the tag, the respelling
+    assert q["design"] == {"T": design} and q["takes"] == {"N1": n1, "N2": 17}
+    assert q["characters"] == design + n1 + 17 and q["calls"] == 3
+    assert q["remaining"] == 99000 and q["enough"] is True
+    assert json.loads(out.read_text())["characters"] == q["characters"]
+    assert paid(api["seen"]) == []
+    assert design >= el.MIN_DESIGN
+
+
+def test_a_paid_step_spends_only_with_confirm(api, world) -> None:
+    out = str(Path(world["out"]) / "design.json")
+    with pytest.raises(ToolError, match="Nothing was made.*confirm"):
+        el.eleven_design(output_path=out, input_path=world["input_path"])
+    with pytest.raises(ToolError, match="Nothing was made.*confirm"):
+        el.eleven_takes(
+            output_path=out, input_path=world["input_path"], assets_path=world["assets_path"]
+        )
+    assert paid(api["seen"]) == []
+
+
+def test_too_few_characters_left_refuses_before_any_spend(api, world) -> None:
+    api["limit"] = 1010  # 10 left
+    with pytest.raises(ToolError, match="NOT ENOUGH"):
+        el.eleven_design(
+            output_path=str(Path(world["out"]) / "d.json"),
+            input_path=world["input_path"],
+            confirm=True,
+        )
+    assert paid(api["seen"]) == []
+
+
+def test_takes_speak_each_saved_line_on_the_worlds_voice(api, world) -> None:
+    out = Path(world["out"]) / "takes.json"
+    r = el.eleven_takes(
+        idempotency_key="voice",
+        output_path=str(out),
+        input_path=world["input_path"],
+        assets_path=world["assets_path"],
+        confirm=True,
+    )
+    assert r["takes"] == 2
+    bodies = [b for _, _, b in paid(api["seen"])]
+    assert [b["inputs"][0] for b in bodies] == [
+        {"voice_id": "vid-narrator", "text": "[flat] Every morning the Toast-master waits."},
+        {"voice_id": "vid-narrator", "text": "Nobody pushes it."},
+    ]
+    assert all(b["model_id"] == el.SPEAK_MODEL for b in bodies)
+    takes = json.loads(out.read_text())["takes"]
+    assert Path(takes["N1"]["file"]).name == "N1_t1.mp3" and Path(takes["N2"]["file"]).is_file()
+    assert len((out.parent / "credits.log").read_text().splitlines()) == 2
+
+
+def test_a_retried_call_never_pays_twice(api, world) -> None:
+    kw = {
+        "idempotency_key": "voice",
+        "output_path": str(Path(world["out"]) / "takes.json"),
+        "input_path": world["input_path"],
+        "assets_path": world["assets_path"],
+        "confirm": True,
+    }
+    api["fail_after"] = 1  # the second line fails
+    with pytest.raises(ToolError, match="HTTP 500"):
+        el.eleven_takes(**kw)
+    api["fail_after"] = None
+    el.eleven_takes(**kw)
+    texts = [b["inputs"][0]["text"] for _, _, b in paid(api["seen"])]
+    assert texts.count("Nobody pushes it.") == 2  # failed once, then made
+    assert sum("Toast-master" in t for t in texts) == 1  # made once, reused on the retry
+    el.eleven_takes(**{**kw, "idempotency_key": "voice.1"})  # a send-back makes new takes
+    assert len(paid(api["seen"])) == 5
+
+
+def test_an_unknown_saved_voice_fails_before_any_spend(api, world) -> None:
+    (Path(world["assets_path"]) / el.VOICES / "voices.json").write_text("{}")
+    with pytest.raises(ToolError, match="no saved voice named 'narrator'"):
+        el.eleven_takes(
+            output_path=str(Path(world["out"]) / "t.json"),
+            input_path=world["input_path"],
+            assets_path=world["assets_path"],
+            confirm=True,
+        )
+    assert api["seen"] == []
+
+
+def test_design_makes_three_previews_per_designed_voice(api, world) -> None:
+    out = Path(world["out"]) / "design.json"
+    r = el.eleven_design(
+        idempotency_key="d", output_path=str(out), input_path=world["input_path"], confirm=True
+    )
+    [(_, path, body)] = paid(api["seen"])
+    assert path == "/v1/text-to-voice/design" and body["seed"] == 31
+    assert body["model_id"] == el.DESIGN_MODEL and body["text"].startswith(
+        "[eager] Push the lever!"
+    )
+    cast = json.loads(out.read_text())["cast"]
+    assert [Path(p).name for p in cast["T"]["previews"]] == ["T_1.mp3", "T_2.mp3", "T_3.mp3"]
+    assert cast["T"]["reps"] == 2 and '"T": 2' in r["message"]
+
+
+def test_the_key_never_appears_in_an_error_or_a_file(api, world, monkeypatch) -> None:
+    monkeypatch.setenv(el.KEY_ENV, SECRET + "-wrong")  # the fake echoes a wrong key back
+    with pytest.raises(ToolError) as e:
+        el.eleven(output_path=str(Path(world["out"]) / "q.json"), input_path=world["input_path"])
+    assert "HTTP 401" in str(e.value) and "***" in str(e.value) and SECRET not in str(e.value)
+    assert el.check_setup()["ok"] is False and SECRET not in el.check_setup()["message"]
+    no_secret_in(Path(world["out"]).parent)
+
+
+def test_the_setup_test(api, monkeypatch) -> None:
+    assert el.check_setup() == {"ok": True, "message": "99000 of 100000 characters remaining."}
+    api["no_user_read"] = True
+    assert el.check_setup()["ok"] is True and "user_read" in el.check_setup()["message"]
+    assert el.eleven_credits()["remaining"] is None
+    monkeypatch.delenv(el.KEY_ENV)
+    assert el.check_setup() == {
+        "ok": False,
+        "message": "no ElevenLabs API key: set it on the package's Setup (ELEVENLABS_API_KEY)",
+    }
+
+
+def test_a_worlds_own_key_wins_over_the_shared_one() -> None:
+    """The core's resolution of the Manifest's key field: shared, a world may override."""
+    manifest = read_manifest(HERE)
+    [field] = [f for f in manifest["config"] if f["key"] == "api_key"]
+    assert field["secret"] and field["scope"] == "shared" and field["env"] == el.KEY_ENV
+    shared, own = {"api_key": "shared-key"}, {"api_key": "world-key"}
+    assert setup.environment(manifest, setup.resolve(manifest, shared, own), HERE) == {
+        el.KEY_ENV: "world-key"
+    }
+    assert setup.environment(manifest, setup.resolve(manifest, shared, {}), HERE) == {
+        el.KEY_ENV: "shared-key"
+    }
+
+
+# ---- the whole flow over stdio MCP, from the package's own environment ----
+
+
+def package_env(tmp: Path, *extra: str) -> Path:
+    """This folder copied and synced as its install step would, without the model fetch."""
+    uv = shutil.which("uv")
+    if not uv:
+        pytest.skip("uv is not on PATH")
+    folder = tmp / "eleven"
+    shutil.copytree(HERE, folder, ignore=shutil.ignore_patterns(".venv", "models", "__pycache__"))
+    sync = [uv, "sync", "--frozen", "--no-dev", *extra]
+    subprocess.run(sync, cwd=folder, check=True, capture_output=True)
+    return folder
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return package_env(tmp_path_factory.mktemp("pkg"))
+
+
+def tool(folder: Path, env: dict[str, str], name: str, **arguments: Any) -> tuple[bool, Any]:
+    params = StdioServerParameters(
+        command=str(folder / ".venv/bin/python"), args=["eleven.py"], cwd=str(folder), env=env
+    )
+
+    async def go() -> Any:
+        async with Client(params, cache=None) as client:
+            return await client.call_tool(name, arguments)
+
+    result = anyio.run(go)
+    text = result.content[0].text
+    return result.is_error, text if result.is_error else json.loads(text)
+
+
+def test_quote_design_takes_assemble_over_mcp(server, api, world) -> None:
+    env = {"ELEVENLABS_API_URL": api["url"], el.KEY_ENV: SECRET, "PATH": os.environ["PATH"]}
+    out = Path(world["out"])
+    base = {"input_path": world["input_path"], "assets_path": world["assets_path"]}
+
+    err, q = tool(server, env, "eleven", output_path=str(out / "quote.json"), **base)
+    assert not err and q["calls"] == 3 and paid(api["seen"]) == []
+    err, d = tool(
+        server, env, "eleven_design", output_path=str(out / "design.json"), confirm=True, **base
+    )
+    assert not err, d
+    err, t = tool(
+        server, env, "eleven_takes", output_path=str(out / "takes.json"), confirm=True, **base
+    )
+    assert not err and t["takes"] == 2
+    err, a = tool(
+        server,
+        env,
+        "eleven_assemble",
+        output_path=str(out / "timings.json"),
+        input_paths=[world["input_path"], str(out / "takes.json"), str(out / "design.json")],
+        assets_path=world["assets_path"],
+        pick={"T": 2},
+        align=False,
+        input="voice.json",  # the core also sends the artifact names; they are ignored
+        output="timings.json",
+    )
+    assert not err, a
+    assert [p.name for p in sorted((out / "takes").glob("T*"))] == ["T1_p2.wav", "T2_p2.wav"]
+    lines = json.loads((out / "toaster-lines.json").read_text())
+    assert [ln["line"] for ln in lines] == ["N1", "T1", "N2", "T2"]
+    assert all(b["start"] - a["end"] >= 0.39 for a, b in zip(lines, lines[1:], strict=False))
+    timings = json.loads((out / "timings.json").read_text())
+    [take] = timings["takes"]
+    assert take["file"] == "toaster-voice.wav" and (out / take["file"]).is_file()
+    assert abs(take["duration"] - a["seconds"]) < 0.01
+    first = take["lines"][0]
+    assert set(first) >= {"text", "pause_after", "directions", "cut_in", "cut_out", "words"}
+    assert first["directions"] == ["flat"] and first["words"] == []
+    assert not any(ln["joined_next"] for ln in take["lines"])
+    assert all(ln["cut_in"] < ln["cut_out"] for ln in take["lines"])
+    no_secret_in(out)
+
+
+def test_assemble_says_which_line_has_no_take(server, world) -> None:
+    env = {"PATH": os.environ["PATH"]}
+    err, text = tool(
+        server,
+        env,
+        "eleven_assemble",
+        output_path=str(Path(world["out"]) / "timings.json"),
+        input_path=world["input_path"],
+        assets_path=world["assets_path"],
+        align=False,
+    )
+    assert err and "give eleven_assemble its design.json" in text
+
+
+# ---- Whisper, opt-in: the extra (torch) and the medium model ----
+
+
+WHISPER = Path(os.environ.get("ELEVEN_WHISPER_ROOT", "~/.cache/whisper")).expanduser()
+
+
+@pytest.mark.skipif(
+    os.environ.get("ELEVEN_TEST_WHISPER") != "1" or not (WHISPER / "medium.pt").is_file(),
+    reason="ELEVEN_TEST_WHISPER=1 and the Whisper medium model in ELEVEN_WHISPER_ROOT",
+)
+def test_whisper_times_known_words(tmp_path: Path) -> None:
+    """24 words spoken one at a time by macOS `say`, each start known (voice-eleven's fixture):
+    at least 90% start within a frame (1/30 s) of the truth, and the first on its onset."""
+    folder = package_env(tmp_path, "--extra", "whisper")
+    k = json.loads((HERE / "fixtures" / "say.json").read_text())
+    line = {"line": "T1", "who": "N", "text": k["text"], "start": k["words"][0]["start"]}
+    lines = tmp_path / "lines.json"
+    lines.write_text(json.dumps([{**line, "end": k["end"]}]))
+    env = {"PATH": os.environ["PATH"], "ELEVEN_WHISPER_ROOT": str(WHISPER)}
+    out = tmp_path / "stage" / "timings.json"
+    out.parent.mkdir()
+    err, r = tool(
+        folder,
+        env,
+        "eleven_align",
+        output_path=str(out),
+        input_paths=[str(HERE / "fixtures" / "say.flac"), str(lines)],
+        language="en",
+    )
+    assert not err, r
+    got = json.loads((out.parent / "words.json").read_text())
+    assert [g["word"] for g in got] == k["text"].split()
+    errors = [g["start"] - w["start"] for g, w in zip(got, k["words"], strict=True)]
+    assert sum(abs(e) <= 1 / 30 + 0.001 for e in errors) >= 0.9 * len(errors), errors
+    assert json.loads(out.read_text())["takes"][0]["check"]["coverage"] > 0.9

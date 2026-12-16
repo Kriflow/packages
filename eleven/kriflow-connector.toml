@@ -1,0 +1,86 @@
+# The eleven connector (README.md beside this file): ElevenLabs voices for a cast's lines, one
+# voice track and its word timings. Off until a world enables it.
+name = "eleven"
+version = "1.0.0"
+contract = 3
+label = "ElevenLabs voices"
+about = "Voices a cast's lines with ElevenLabs (designed voices and a world's saved ones), quoting the characters before any spend, then lays one voice track and times its words with Whisper."
+kind = "stage"
+stage_types = ["connector"]
+enable_by_default = false
+
+planner_notes = """The script is a voice.json (README, The script): name, language, cast {who: {saved} or {voice_id} or {description, seed, preview}}, lines [{line, who, text, tag, gap}], tail. Only eleven_design and eleven_takes spend money, and only with params.confirm: true: put the `eleven` quote stage (the default tool) and a gate before them. Order: eleven (quote) -> gate -> eleven_design and/or eleven_takes (confirm) -> gate to pick each designed voice's preview -> eleven_assemble (inputs: the script, takes.json, design.json; params.pick {who: preview}) -> timings.json in the speech package's shape, with <name>-voice.wav, -lines.json and -words.json beside it. eleven_align times any voice track and its lines.json."""
+
+runtime = "uv"
+# The whisper extra (torch on the CPU) and Whisper's medium model, fetched once into models/.
+install = ["sh", "-c", "uv sync --frozen --no-dev --extra whisper && .venv/bin/python fetch_whisper.py"]
+command = [".venv/bin/python", "eleven.py"]
+
+# Each world's saved ElevenLabs voices (README, Saved voices).
+[[owned_folders]]
+folder = "eleven_voices"
+label = "ElevenLabs voices"
+about = "voices.json: this world's saved ElevenLabs voices by short name, as {\"narrator\": {\"name\": \"Narrator\", \"voice_id\": \"...\"}}. A script's cast names one with {\"saved\": \"narrator\"}."
+accept = ["application/json"]
+
+[params]
+type = "object"
+additionalProperties = false
+[params.properties.confirm]
+type = "boolean"
+description = "eleven_design and eleven_takes: a person said yes to the quote; without it they spend nothing"
+[params.properties.step]
+enum = ["all", "design", "takes"]
+description = "eleven (the quote): which paid step to quote"
+[params.properties.lines]
+type = "array"
+items = { type = "string" }
+description = "eleven and eleven_takes: only these line ids"
+[params.properties.who]
+type = "array"
+items = { type = "string" }
+description = "eleven and eleven_design: only these designed voices of the cast"
+[params.properties.take]
+type = "integer"
+minimum = 1
+description = "eleven_takes: the take number in the file names, 2 for a second take"
+[params.properties.pick]
+type = "object"
+additionalProperties = { type = "integer", minimum = 1, maximum = 3 }
+description = "eleven_assemble: the preview picked per designed voice, as {\"S\": 2}; else the cast's preview"
+[params.properties.align]
+type = "boolean"
+default = true
+description = "eleven_assemble: time the words with Whisper; false leaves them out"
+[params.properties.snap]
+type = "boolean"
+default = true
+description = "eleven_assemble and eleven_align: snap word starts to measured onsets"
+[params.properties.language]
+type = "string"
+description = "eleven_align: Whisper's language, as ne"
+
+[[outputs]]
+description = "a JSON: the quote, the credits, design.json, takes.json or timings.json, as the tool says"
+media_type = "application/json"
+
+[setup]
+test = "check_setup"
+help_url = "https://github.com/Kriflow/packages/tree/main/eleven#setup"
+
+# Shared by every world; a world may save its own key on its Setup page, which wins.
+[[config]]
+key = "api_key"
+label = "ElevenLabs API key"
+type = "string"
+secret = true
+required = true
+scope = "shared"
+env = "ELEVENLABS_API_KEY"
+help = "From elevenlabs.io, Developers, API keys: Text to Speech, Voices and Voice Generation access, plus User read to show remaining characters in quotes. Under This world only, a world can use its own key instead."
+
+# Its sandbox (ADR 0021): the ElevenLabs API only; the install step also reaches PyTorch's CPU
+# wheels and Whisper's model host. Its saved voices are its Owned Folder, the takes the run's.
+[permissions]
+network = ["api.elevenlabs.io"]
+install_network = ["download.pytorch.org", "download-r2.pytorch.org", "openaipublic.azureedge.net"]

@@ -1,0 +1,126 @@
+{
+ "text": "every morning the old toaster waits on the counter until somebody finally pushes the lever down and a spring inside starts counting the seconds",
+ "end": 14.632,
+ "words": [
+  {
+   "word": "every",
+   "start": 0.6,
+   "end": 1.005
+  },
+  {
+   "word": "morning",
+   "start": 1.097,
+   "end": 1.516
+  },
+  {
+   "word": "the",
+   "start": 1.629,
+   "end": 1.938
+  },
+  {
+   "word": "old",
+   "start": 2.13,
+   "end": 2.52
+  },
+  {
+   "word": "toaster",
+   "start": 2.681,
+   "end": 3.225
+  },
+  {
+   "word": "waits",
+   "start": 3.329,
+   "end": 3.787
+  },
+  {
+   "word": "on",
+   "start": 3.927,
+   "end": 4.249
+  },
+  {
+   "word": "the",
+   "start": 4.397,
+   "end": 4.706
+  },
+  {
+   "word": "counter",
+   "start": 4.808,
+   "end": 5.315
+  },
+  {
+   "word": "until",
+   "start": 5.498,
+   "end": 5.912
+  },
+  {
+   "word": "somebody",
+   "start": 6.018,
+   "end": 6.516
+  },
+  {
+   "word": "finally",
+   "start": 6.671,
+   "end": 7.231
+  },
+  {
+   "word": "pushes",
+   "start": 7.383,
+   "end": 7.905
+  },
+  {
+   "word": "the",
+   "start": 8.046,
+   "end": 8.355
+  },
+  {
+   "word": "lever",
+   "start": 8.528,
+   "end": 8.917
+  },
+  {
+   "word": "down",
+   "start": 9.1,
+   "end": 9.493
+  },
+  {
+   "word": "and",
+   "start": 9.706,
+   "end": 10.092
+  },
+  {
+   "word": "a",
+   "start": 10.232,
+   "end": 10.52
+  },
+  {
+   "word": "spring",
+   "start": 10.696,
+   "end": 11.223
+  },
+  {
+   "word": "inside",
+   "start": 11.401,
+   "end": 11.993
+  },
+  {
+   "word": "starts",
+   "start": 12.119,
+   "end": 12.695
+  },
+  {
+   "word": "counting",
+   "start": 12.775,
+   "end": 13.258
+  },
+  {
+   "word": "the",
+   "start": 13.474,
+   "end": 13.783
+  },
+  {
+   "word": "seconds",
+   "start": 13.911,
+   "end": 14.508
+  }
+ ]
+}

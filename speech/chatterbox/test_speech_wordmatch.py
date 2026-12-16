@@ -1,4 +1,4 @@
-from wordmatch import match_words
+from wordmatch import join_pieces, match_words
 
 
 def test_script_spelling_wins_and_times_come_from_the_audio():
@@ -30,3 +30,9 @@ def test_two_words_heard_as_one_split_its_span():
         ("night,", 0.25, 0.5),
         ("little", 0.5, 0.7),
     ]
+
+
+def test_forced_pieces_join_back_onto_the_words_by_characters() -> None:
+    pieces = [(" ने", 0.1, 0.2, 0.75), ("पाल", 0.2, 0.5, 0.25), (" hi", 0.6, 0.8, 0.9)]
+    got = join_pieces(["नेपाल", "hi", "gone"], pieces)
+    assert got == [("नेपाल", 0.1, 0.5, 0.5), ("hi", 0.6, 0.8, 0.9), ("gone", 0.8, 0.8, 0.0)]

@@ -1,8 +1,8 @@
 # The eleven connector's own uv project, outside the Kriflow workspace: its install step syncs
-# these into the installed version's folder (ADR 0026), the whisper extra included.
+# these into the installed version's folder (ADR 0026).
 [project]
 name = "kriflow-eleven"
-version = "1.0.0"
+version = "1.1.0"
 description = "ElevenLabs voices: designed voices, takes on saved voices, a voice track and its word timings"
 requires-python = ">=3.12,<3.13"
 license = "MIT"
@@ -13,18 +13,5 @@ dependencies = [
     "numpy==2.0.2",
 ]
 
-[project.optional-dependencies]
-# Word timings: Whisper forced alignment of the known text, on the CPU.
-whisper = ["openai-whisper==20250625", "torch==2.5.1"]
-
 [tool.uv]
 package = false
-
-# Linux (the box, CI): CPU torch, not the CUDA wheels
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
-
-[tool.uv.sources]
-torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]

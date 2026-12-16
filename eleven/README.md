@@ -1,13 +1,13 @@
 # eleven
 
 ElevenLabs voices for a cast's lines: designed voices (from a description and a seed) and a
-world's saved voices speak each line, the takes are laid into one voice track, and Whisper times
-its words. It writes `timings.json` in the [speech](../speech) package's shape, so a later build
+world's saved voices speak each line, the takes are laid into one voice track, and a speech
+engine's Whisper times its words. It writes `timings.json` in the [speech](../speech) package's shape, so a later build
 stage can take either package's voice. It is a Connector Package, off until a world enables it.
 
 The ElevenLabs calls, the quote, the design text, the preview cuts and the track's assembly are
-ported from voice-eleven (Kriflow/shortcraft-voice-eleven), and its signal measures and Whisper
-alignment are vendored in `audio.py`; keep the two in step.
+ported from voice-eleven (Kriflow/shortcraft-voice-eleven), and its signal measures are vendored in
+`audio.py`; keep the two in step.
 
 ## Money
 
@@ -27,6 +27,13 @@ Credential, required. Make one at elevenlabs.io under Developers, API keys, with
 Voices and Voice Generation access; add User read so quotes show the remaining characters (a key
 without it still works, and its quotes say they cannot see them). Saving runs the Setup test
 (`check_setup`), which reads the account and spends nothing.
+
+**Aligner** (`align_endpoint`, reaching the connector as `ALIGN_ENDPOINT`), shared by every
+world, optional: the URL of a speech engine whose Whisper times the words (Word timing), the
+[speech](../speech) package's Chatterbox engine from speech 1.5.0, as `http://chatterbox-gpu:8881`
+in Docker beside that package's compose file or `http://localhost:8881` on a Mac. Left empty,
+only steps with `align: false` work; a step that times words says the Aligner is not set. The
+Connectors page shows whether it answers `/health`.
 
 - **Shared, with a per-world override.** The key is a shared field: set once on the Connectors
   page, every world uses it. A world can use its own key instead: on that world's Connectors
@@ -96,15 +103,14 @@ the share of words Whisper heard (probability 0.15 or more); each unheard word i
 
 ## Word timing
 
-Whisper `medium` (MIT) aligns the known text of each line (forced alignment, not transcription),
-then each word that starts after a pause is snapped to where the sound resumes and each line's
-first word to its measured onset (the first 10 ms frame at 10% of the line's loudest). It runs on
-the CPU: about 30 s for a 15 s track on an M3 Max, model load included. The install step syncs
-the `whisper` extra (PyTorch's CPU wheels on Linux; the environment is about 650 MB on a Mac) and fetches the
-1.5 GB model once into the package's `models/`, checked against its SHA-256
-(`fetch_whisper.py`), so a run never reaches a model host. Where that is too heavy, the rest
-works without it: `eleven_assemble` with `align: false` still writes the track, lines.json and
-timings.json with cut points but no words.
+The Aligner's Whisper (faster-whisper `medium`, MIT, multilingual) aligns the known text of each
+line in the script's language (forced alignment, not transcription: `/v1/align` with `language`
+and `forced`, a clip of the line under 30 s), then each word that starts after a pause is snapped to where the sound resumes and each line's
+first word to its measured onset (the first 10 ms frame at 10% of the line's loudest). The model
+lives in the engine, shared with the speech package, so this package installs with a plain
+`uv sync` and holds no PyTorch (eleven 1.0.0 bundled openai-whisper, about 2 GB). Without an
+Aligner the rest still works: `eleven_assemble` with `align: false` writes the track, lines.json
+and timings.json with cut points but no words.
 
 ## Example workflow
 
@@ -155,7 +161,8 @@ quote against voice-eleven's counting, that nothing is spent without `confirm` o
 characters left, that a retried call never pays twice, that the key never reaches an error or a
 file, the Setup test, that a world's key wins over the shared one (the core's resolution), and
 the whole flow (quote, design, takes, assemble) over stdio MCP from the package's own
-environment, synced there without the whisper extra. `ELEVEN_TEST_WHISPER=1`, with the medium
-model in `ELEVEN_WHISPER_ROOT` (default `~/.cache/whisper`), also syncs the extra and aligns
-`fixtures/say.flac`, 24 words spoken one at a time by macOS `say` with each start known: at least
-90% of the starts land within one frame (1/30 s).
+environment, and word timing against a fake aligner: the form it is sent (the line's WAV, its
+words, `language`, `forced`), and the errors when the Aligner is not set or cannot be reached.
+`ELEVEN_TEST_ALIGN=<a running engine's URL>` also aligns `fixtures/say.flac`, 24 words spoken one
+at a time by macOS `say` with each start known, on that engine: at least 90% of the starts land
+within one frame (1/30 s).

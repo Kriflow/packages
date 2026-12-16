@@ -1,10 +1,10 @@
 # The eleven connector (README.md beside this file): ElevenLabs voices for a cast's lines, one
 # voice track and its word timings. Off until a world enables it.
 name = "eleven"
-version = "1.0.0"
+version = "1.1.0"
 contract = 3
 label = "ElevenLabs voices"
-about = "Voices a cast's lines with ElevenLabs (designed voices and a world's saved ones), quoting the characters before any spend, then lays one voice track and times its words with Whisper."
+about = "Voices a cast's lines with ElevenLabs (designed voices and a world's saved ones), quoting the characters before any spend, then lays one voice track and times its words with a speech engine's Whisper."
 kind = "stage"
 stage_types = ["connector"]
 enable_by_default = false
@@ -12,8 +12,7 @@ enable_by_default = false
 planner_notes = """The script is a voice.json (README, The script): name, language, cast {who: {saved} or {voice_id} or {description, seed, preview}}, lines [{line, who, text, tag, gap}], tail. Only eleven_design and eleven_takes spend money, and only with params.confirm: true: put the `eleven` quote stage (the default tool) and a gate before them. Order: eleven (quote) -> gate -> eleven_design and/or eleven_takes (confirm) -> gate to pick each designed voice's preview -> eleven_assemble (inputs: the script, takes.json, design.json; params.pick {who: preview}) -> timings.json in the speech package's shape, with <name>-voice.wav, -lines.json and -words.json beside it. eleven_align times any voice track and its lines.json."""
 
 runtime = "uv"
-# The whisper extra (torch on the CPU) and Whisper's medium model, fetched once into models/.
-install = ["sh", "-c", "uv sync --frozen --no-dev --extra whisper && .venv/bin/python fetch_whisper.py"]
+install = ["uv", "sync", "--frozen", "--no-dev"]
 command = [".venv/bin/python", "eleven.py"]
 
 # Each world's saved ElevenLabs voices (README, Saved voices).
@@ -51,7 +50,7 @@ description = "eleven_assemble: the preview picked per designed voice, as {\"S\"
 [params.properties.align]
 type = "boolean"
 default = true
-description = "eleven_assemble: time the words with Whisper; false leaves them out"
+description = "eleven_assemble: time the words with the Aligner's Whisper; false leaves them out"
 [params.properties.snap]
 type = "boolean"
 default = true
@@ -79,8 +78,23 @@ scope = "shared"
 env = "ELEVENLABS_API_KEY"
 help = "From elevenlabs.io, Developers, API keys: Text to Speech, Voices and Voice Generation access, plus User read to show remaining characters in quotes. Under This world only, a world can use its own key instead."
 
-# Its sandbox (ADR 0021): the ElevenLabs API only; the install step also reaches PyTorch's CPU
-# wheels and Whisper's model host. Its saved voices are its Owned Folder, the takes the run's.
+# The speech package's engine, whose Whisper force-aligns the words (README, Word timing).
+[[config]]
+key = "align_endpoint"
+label = "Aligner"
+type = "string"
+scope = "shared"
+env = "ALIGN_ENDPOINT"
+help = "A speech engine's URL (the speech package's Chatterbox engine, 1.5.0 or later) whose Whisper times the words, as http://chatterbox-gpu:8881 in Docker beside the speech compose file, or http://localhost:8881. Empty: only steps with params.align false work."
+
+# The Connectors page shows whether the Aligner answers /health.
+[[services]]
+name = "aligner"
+url = "align_endpoint"
+health = "/health"
+
+# Its sandbox (ADR 0021): the ElevenLabs API and the Aligner. Its saved voices are its Owned
+# Folder, the takes the run's.
 [permissions]
 network = ["api.elevenlabs.io"]
-install_network = ["download.pytorch.org", "download-r2.pytorch.org", "openaipublic.azureedge.net"]
+services = ["aligner"]

@@ -40,3 +40,25 @@ def match_words(
         ]
         i = j
     return spans
+
+
+def join_pieces(
+    words: list[str], pieces: list[tuple[str, float, float, float]]
+) -> list[tuple[str, float, float, float]]:
+    """Whisper's word pieces (word, start, end, probability) from a forced alignment of `words`
+    joined back onto them by character count: each word timed from its first piece to its last,
+    its probability their mean. A word with no piece left takes the time the last one ended, and
+    probability 0."""
+    i, out = 0, []
+    for w in words:
+        acc, start, end, probs = "", None, None, []
+        while i < len(pieces) and len(acc.replace(" ", "")) < len(w):
+            start = pieces[i][1] if start is None else start
+            acc += pieces[i][0]
+            end = pieces[i][2]
+            probs.append(pieces[i][3])
+            i += 1
+        last = out[-1][2] if out else 0.0
+        prob = sum(probs) / len(probs) if probs else 0.0
+        out.append((w, last if start is None else start, last if end is None else end, prob))
+    return out

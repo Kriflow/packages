@@ -11,5 +11,8 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project --extra "$TORCH"
 COPY server.py wordmatch.py ./
+# faster-whisper's CTranslate2 finds CUDA's cuBLAS and cuDNN in the cu124 torch wheels' nvidia
+# packages (absent from the CPU image, which then runs Whisper on the CPU).
+ENV LD_LIBRARY_PATH=/app/.venv/lib/python3.12/site-packages/nvidia/cublas/lib:/app/.venv/lib/python3.12/site-packages/nvidia/cudnn/lib
 EXPOSE 8881
 CMD ["/app/.venv/bin/uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8881"]

@@ -1,8 +1,8 @@
 """The eleven connector against a fake ElevenLabs (a local HTTP server): no real key is read and
 no request leaves the machine. First the quote, the money guard, retries and the key, in the
 core's environment; then the whole flow (quote, design, takes, assemble) over stdio MCP from the
-package's own environment, synced here without the whisper extra; then, opt-in, Whisper's word
-timing on a fixture whose word starts are known (ELEVEN_TEST_WHISPER=1, the model on disk)."""
+package's own environment, synced here; word timing against a fake aligner, and opt-in a speech
+engine's Whisper on a fixture whose word starts are known (ELEVEN_TEST_ALIGN, the engine's URL)."""
 
 import base64
 import http.server
@@ -373,25 +373,96 @@ def test_assemble_says_which_line_has_no_take(server, world) -> None:
     assert err and "give eleven_assemble its design.json" in text
 
 
-# ---- Whisper, opt-in: the extra (torch) and the medium model ----
+# ---- word timing: a fake aligner, and opt-in the speech engine's real Whisper ----
 
 
-WHISPER = Path(os.environ.get("ELEVEN_WHISPER_ROOT", "~/.cache/whisper")).expanduser()
+class Aligner(http.server.BaseHTTPRequestHandler):
+    """A speech engine's /v1/align with `forced`: every word a second long, probability 0.9.
+    `state` records each form it was sent."""
+
+    state: dict[str, Any] = {}
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        form = {}
+        for part in body.split(b"\r\n--")[:-1]:
+            head, _, value = part.partition(b"\r\n\r\n")
+            name = head.split(b'name="')[1].split(b'"')[0].decode()
+            form[name] = value if name == "file" else value.decode()
+        self.state["seen"].append(form)
+        words = form["text"].split()
+        stamps = [
+            {"word": w, "start_time": i, "end_time": i + 1.0, "probability": 0.9}
+            for i, w in enumerate(words)
+        ]
+        data = json.dumps({"timestamps": stamps, "heard": None}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_: Any) -> None:
+        pass
 
 
-@pytest.mark.skipif(
-    os.environ.get("ELEVEN_TEST_WHISPER") != "1" or not (WHISPER / "medium.pt").is_file(),
-    reason="ELEVEN_TEST_WHISPER=1 and the Whisper medium model in ELEVEN_WHISPER_ROOT",
-)
-def test_whisper_times_known_words(tmp_path: Path) -> None:
+@pytest.fixture
+def aligner() -> Iterator[dict[str, Any]]:
+    Aligner.state = {"seen": []}
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Aligner)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield {**Aligner.state, "url": f"http://127.0.0.1:{srv.server_port}"}
+    srv.shutdown()
+
+
+def align_tool(folder: Path, tmp: Path, endpoint: str | None) -> tuple[bool, Any]:
+    """eleven_align on a Nepali line of the `say` fixture's track, from the package's own
+    environment, with ALIGN_ENDPOINT set to `endpoint` (left out when None)."""
+    lines = tmp / "lines.json"
+    lines.write_text(
+        json.dumps([{"line": "N1", "who": "N", "text": "नमस्ते, साथी!", "start": 0.6, "end": 2.0}])
+    )
+    env = {"PATH": os.environ["PATH"], **({el.ALIGN_ENV: endpoint} if endpoint else {})}
+    out = tmp / "stage" / "timings.json"
+    out.parent.mkdir(exist_ok=True)
+    paths = [str(HERE / "fixtures" / "say.flac"), str(lines)]
+    return tool(folder, env, "eleven_align", output_path=str(out), input_paths=paths, language="ne")
+
+
+def test_words_are_timed_by_the_aligner_in_the_lines_language(server, aligner, tmp_path) -> None:
+    err, r = align_tool(server, tmp_path, aligner["url"])
+    assert not err, r
+    words = json.loads((tmp_path / "stage" / "words.json").read_text())
+    assert [w["word"] for w in words] == ["नमस्ते", "साथी"]
+    (form,) = aligner["seen"]
+    assert form["language"] == "ne" and form["forced"] == "true" and form["text"] == "नमस्ते साथी"
+    assert form["file"].startswith(b"RIFF")
+    timed = json.loads((tmp_path / "stage" / "timings.json").read_text())
+    assert [w["confidence"] for w in timed["takes"][0]["lines"][0]["words"]] == [0.9, 0.9]
+
+
+def test_no_aligner_fails_only_when_words_are_timed(server, tmp_path) -> None:
+    err, r = align_tool(server, tmp_path, None)
+    assert err and "no aligner" in r and "ALIGN_ENDPOINT" in r and "align: false" in r
+
+
+def test_an_unreachable_aligner_is_named(server, tmp_path) -> None:
+    err, r = align_tool(server, tmp_path, "http://127.0.0.1:9")
+    assert err and "the aligner at http://127.0.0.1:9 cannot be reached" in r
+
+
+ENGINE = os.environ.get("ELEVEN_TEST_ALIGN", "")
+
+
+@pytest.mark.skipif(not ENGINE, reason="ELEVEN_TEST_ALIGN, a running speech engine's URL")
+def test_the_engine_times_known_words(tmp_path: Path) -> None:
     """24 words spoken one at a time by macOS `say`, each start known (voice-eleven's fixture):
     at least 90% start within a frame (1/30 s) of the truth, and the first on its onset."""
-    folder = package_env(tmp_path, "--extra", "whisper")
+    folder = package_env(tmp_path)
     k = json.loads((HERE / "fixtures" / "say.json").read_text())
     line = {"line": "T1", "who": "N", "text": k["text"], "start": k["words"][0]["start"]}
     lines = tmp_path / "lines.json"
     lines.write_text(json.dumps([{**line, "end": k["end"]}]))
-    env = {"PATH": os.environ["PATH"], "ELEVEN_WHISPER_ROOT": str(WHISPER)}
+    env = {"PATH": os.environ["PATH"], el.ALIGN_ENV: ENGINE}
     out = tmp_path / "stage" / "timings.json"
     out.parent.mkdir()
     err, r = tool(

@@ -1,14 +1,19 @@
-"""Signal measures (onsets, silences, cuts) and Whisper forced alignment of known text.
+"""Signal measures (onsets, silences, cuts) and forced alignment of known text by a speech
+engine's Whisper (the speech package's engine, its `/v1/align` with `forced`).
 
 Vendored from voice-eleven (Kriflow/shortcraft-voice-eleven, src/voice_eleven/audio.py), whose
 numbers were checked against hand cuts and a known-timing fixture; keep the two in step. Left
 out: its read-back transcription, CER and ending pitch, which only its Work Order measured.
-Whisper (MIT) replaces MMS-1b-all, which is non-commercial."""
+Whisper (MIT) replaces MMS-1b-all, which is non-commercial; since eleven 1.1.0 it runs in the
+engine, shared with the speech package, not in this package."""
 
-import os
+import io
+import json
 import re
 import unicodedata
-from pathlib import Path
+import urllib.error
+import urllib.request
+import uuid
 
 import librosa
 import numpy as np
@@ -16,11 +21,7 @@ import numpy as np
 SR = 48000  # the voice track's rate
 HOP = 0.01  # 10 ms frames for the onset snap
 PUNCT = r"[।॥,?!.…\"'“”‘’;:()\[\]-]"
-WHISPER_MODEL = "medium"
-WHISPER_ROOT = Path(os.environ.get("ELEVEN_WHISPER_ROOT") or Path(__file__).parent / "models")
-"""Where the install step (fetch_whisper.py) put the model; the sandbox reaches no model host."""
 HEARD = 0.15  # wrong words scored 0.04 to 0.10 on a test take, said words 0.3 to 0.9
-_model = {}
 
 
 def load(path, sr=SR):
@@ -134,73 +135,54 @@ def plain(rows):
     return [{k: r[k] for k in ("line", "who", "word", "start", "end")} for r in rows]
 
 
-def whisper_ready():
-    """None when Whisper can align here, else why not."""
+class AlignError(Exception):
+    """The engine could not align: unreachable, an error, or too old to force-align."""
+
+
+def _form(fields, wav):
+    """A multipart form of `fields` and `wav` as `file`: (body, content type)."""
+    edge = uuid.uuid4().hex
+    parts = [
+        f'--{edge}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+        for k, v in fields.items()
+    ]
+    head = f'--{edge}\r\nContent-Disposition: form-data; name="file"; filename="line.wav"\r\n'
+    parts.append(head.encode() + b"Content-Type: audio/wav\r\n\r\n" + wav + b"\r\n")
+    return b"".join(parts) + f"--{edge}--\r\n".encode(), f"multipart/form-data; boundary={edge}"
+
+
+def align(y16, words, lang, endpoint):
+    """Forced alignment of known words on a 16 kHz clip (under 30 s) by the engine at `endpoint`.
+    Returns [(start, end, prob)] per word, in seconds from the clip's start; the engine joins
+    Whisper's own word pieces back onto ours."""
+    import soundfile as sf
+
+    buf = io.BytesIO()
+    sf.write(buf, y16.astype(np.float32), 16000, format="WAV", subtype="PCM_16")
+    fields = {"text": " ".join(words), "language": lang, "forced": "true"}
+    body, kind = _form(fields, buf.getvalue())
+    url = f"{endpoint.rstrip('/')}/v1/align"
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": kind}, method="POST")
     try:
-        import whisper  # noqa: F401
-    except ImportError:
-        return "Whisper is not installed (the package's whisper extra)"
-    if not (WHISPER_ROOT / f"{WHISPER_MODEL}.pt").is_file():
-        return f"the Whisper {WHISPER_MODEL} model is not in {WHISPER_ROOT} (fetch_whisper.py)"
-    return None
-
-
-def whisper_model():
-    if "m" not in _model:
-        import whisper
-
-        _model["m"] = whisper.load_model(
-            WHISPER_MODEL, device="cpu", download_root=str(WHISPER_ROOT)
+        with urllib.request.urlopen(req, timeout=600) as r:
+            stamps = json.loads(r.read())["timestamps"]
+    except urllib.error.HTTPError as e:
+        raise AlignError(f"the aligner at {endpoint} answered {e.code}: {e.read()[:300]!r}") from e
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+        raise AlignError(f"the aligner at {endpoint} cannot be reached: {e}") from e
+    if len(stamps) != len(words) or any("probability" not in t for t in stamps):
+        raise AlignError(
+            f"the aligner at {endpoint} cannot force-align (an engine before speech 1.5.0?)"
         )
-    return _model["m"]
+    return [(t["start_time"], t["end_time"], float(t["probability"])) for t in stamps]
 
 
-def tokenizer(lang):
-    from whisper.tokenizer import get_tokenizer
-
-    m = whisper_model()
-    return get_tokenizer(
-        m.is_multilingual, num_languages=m.num_languages, language=lang, task="transcribe"
-    )
-
-
-def align(y16, words, lang):
-    """Whisper forced alignment of known words on a 16 kHz clip (under 30 s). Returns
-    [(start, end, prob)] per word, in seconds from the clip's start. Whisper's own word pieces
-    are joined back onto ours by character count."""
-    import whisper
-    from whisper.timing import find_alignment
-
-    m, tok = whisper_model(), tokenizer(lang)
-    mel = whisper.log_mel_spectrogram(whisper.pad_or_trim(y16.astype(np.float32)), m.dims.n_mels)
-    tokens = tok.encode(" " + " ".join(words))
-    got = [w for w in find_alignment(m, tok, tokens, mel, len(y16) // 160) if w.word.strip()]
-    i, out = 0, []
-    for w in words:
-        acc, start, end, probs = "", None, None, []
-        while i < len(got) and len(acc.replace(" ", "")) < len(w):
-            start = got[i].start if start is None else start
-            acc += got[i].word
-            end = got[i].end
-            probs.append(got[i].probability)
-            i += 1
-        last = out[-1][1] if out else 0.0
-        out.append(
-            (
-                start if start is not None else last,
-                end if end is not None else last,
-                float(np.mean(probs)) if probs else 0.0,
-            )
-        )
-    return out
-
-
-def align_lines(track, lines, lang, respelled=None, snap=True, pad=0.15):
-    """Word times for every line of a voice track (48 kHz array): Whisper on the line's range
-    plus `pad`, then each word starting after a pause snapped to where the sound resumes and the
-    first word's start to the measured sound onset. Returns words.json rows plus "prob",
-    Whisper's mean token probability for the word under the known text (under HEARD it was most
-    likely not said)."""
+def align_lines(track, lines, lang, endpoint, respelled=None, snap=True, pad=0.15):
+    """Word times for every line of a voice track (48 kHz array): the engine's Whisper on the
+    line's range plus `pad`, then each word starting after a pause snapped to where the sound
+    resumes and the first word's start to the measured sound onset. Returns words.json rows plus
+    "prob", Whisper's mean token probability for the word under the known text (under HEARD it
+    was most likely not said)."""
     out = []
     for k, L in enumerate(lines):
         lo = max(0.0, L["start"] - pad, lines[k - 1]["end"] if k else 0.0)
@@ -211,7 +193,7 @@ def align_lines(track, lines, lang, respelled=None, snap=True, pad=0.15):
         shown = words_of(L["text"])
         said = respelled and len(words_of(respelled[k])) == len(shown)
         spoken = words_of(respelled[k]) if said else shown
-        times = align(y16, spoken, lang)
+        times = align(y16, spoken, lang, endpoint)
         rows = [
             {
                 "line": L["line"],

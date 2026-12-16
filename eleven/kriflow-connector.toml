@@ -1,7 +1,7 @@
 # The eleven connector (README.md beside this file): ElevenLabs voices for a cast's lines, one
 # voice track and its word timings. Off until a world enables it.
 name = "eleven"
-version = "1.1.0"
+version = "1.2.0"
 contract = 3
 label = "ElevenLabs voices"
 about = "Voices a cast's lines with ElevenLabs (designed voices and a world's saved ones), quoting the characters before any spend, then lays one voice track and times its words with a speech engine's Whisper."
@@ -9,7 +9,7 @@ kind = "stage"
 stage_types = ["connector"]
 enable_by_default = false
 
-planner_notes = """The script is a voice.json (README, The script): name, language, cast {who: {saved} or {voice_id} or {description, seed, preview}}, lines [{line, who, text, tag, gap}], tail. Only eleven_design and eleven_takes spend money, and only with params.confirm: true: put the `eleven` quote stage (the default tool) and a gate before them. Order: eleven (quote) -> gate -> eleven_design and/or eleven_takes (confirm) -> gate to pick each designed voice's preview -> eleven_assemble (inputs: the script, takes.json, design.json; params.pick {who: preview}) -> timings.json in the speech package's shape, with <name>-voice.wav, -lines.json and -words.json beside it. eleven_align times any voice track and its lines.json."""
+planner_notes = """The script is a voice.json (README, The script): name, language, cast {who: {saved} or {voice_id} or {description, seed, preview}}, lines [{line, who, text, tag, gap}], tail. Only eleven_design and eleven_takes spend money, and only with params.confirm: true: put the `eleven` quote stage (the default tool) and a gate before them. A stage with params.max_chars N instead spends on its own when its quote is N characters or fewer, and refuses above N (then it needs confirm behind a gate). Order: eleven (quote) -> gate -> eleven_design and/or eleven_takes (confirm) -> gate to pick each designed voice's preview -> eleven_assemble (inputs: the script, takes.json, design.json; params.pick {who: preview}) -> timings.json in the speech package's shape, with <name>-voice.wav, -lines.json and -words.json beside it. eleven_align times any voice track and its lines.json."""
 
 runtime = "uv"
 install = ["uv", "sync", "--frozen", "--no-dev"]
@@ -28,6 +28,10 @@ additionalProperties = false
 [params.properties.confirm]
 type = "boolean"
 description = "eleven_design and eleven_takes: a person said yes to the quote; without it they spend nothing"
+[params.properties.max_chars]
+type = "integer"
+minimum = 0
+description = "eleven_design and eleven_takes: spend without confirm when the quote is at most this many characters; above it they need confirm"
 [params.properties.step]
 enum = ["all", "design", "takes"]
 description = "eleven (the quote): which paid step to quote"

@@ -167,6 +167,39 @@ def test_a_paid_step_spends_only_with_confirm(api, world) -> None:
     assert paid(api["seen"]) == []
 
 
+def test_max_chars_spends_without_confirm_when_the_quote_fits(api, world) -> None:
+    r = el.eleven_takes(
+        output_path=str(Path(world["out"]) / "takes.json"),
+        input_path=world["input_path"],
+        assets_path=world["assets_path"],
+        max_chars=61,  # the takes quote exactly
+    )
+    assert r["takes"] == 2 and r["characters"] == 61 and len(paid(api["seen"])) == 2
+
+
+def test_over_max_chars_refuses_unless_confirmed(api, world) -> None:
+    out = str(Path(world["out"]) / "takes.json")
+    kw = {"input_path": world["input_path"], "assets_path": world["assets_path"], "max_chars": 60}
+    with pytest.raises(ToolError, match=r"Nothing was made: over params.max_chars \(60\).*confirm"):
+        el.eleven_takes(output_path=out, **kw)
+    with pytest.raises(ToolError, match="Nothing was made.*max_chars"):
+        el.eleven_design(output_path=out, input_path=world["input_path"], max_chars=10)
+    assert paid(api["seen"]) == []
+    assert el.eleven_takes(output_path=out, confirm=True, **kw)["takes"] == 2  # a yes wins
+
+
+def test_max_chars_still_refuses_when_too_few_characters_are_left(api, world) -> None:
+    api["limit"] = 1010  # 10 left
+    with pytest.raises(ToolError, match="NOT ENOUGH"):
+        el.eleven_takes(
+            output_path=str(Path(world["out"]) / "takes.json"),
+            input_path=world["input_path"],
+            assets_path=world["assets_path"],
+            max_chars=1500,
+        )
+    assert paid(api["seen"]) == []
+
+
 def test_too_few_characters_left_refuses_before_any_spend(api, world) -> None:
     api["limit"] = 1010  # 10 left
     with pytest.raises(ToolError, match="NOT ENOUGH"):

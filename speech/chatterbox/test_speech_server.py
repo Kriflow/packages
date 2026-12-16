@@ -7,6 +7,7 @@ import time
 import wave
 from typing import Any
 
+import numpy as np
 import pytest
 import server
 from fastapi.testclient import TestClient
@@ -198,12 +199,64 @@ class Asr:
         return [S()], Info()
 
 
+@pytest.fixture(autouse=True)
+def wav_decode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """faster-whisper's decoder (PyAV) is the engine's alone; the core's test run has numpy."""
+
+    def decode(audio: Any) -> np.ndarray:
+        with wave.open(audio, "rb") as w:
+            pcm = np.frombuffer(w.readframes(w.getnframes()), "<i2")
+        return pcm.astype(np.float32) / 32768
+
+    monkeypatch.setattr(server, "decode", decode)
+
+
+def clip(silence: float = 0.0, sound: float = 2.0, sr: int = 16000) -> bytes:
+    """A WAV of `silence` seconds of nothing, then `sound` seconds of a 220 Hz tone."""
+    t = np.arange(int(sound * sr)) / sr
+    y = np.concatenate([np.zeros(int(silence * sr)), 0.5 * np.sin(2 * np.pi * 220 * t)])
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes((y * 32767).astype("<i2").tobytes())
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("forced", [True, False])
+def test_the_first_word_starts_where_the_sound_does_not_at_zero(
+    monkeypatch: pytest.MonkeyPatch, forced: bool
+) -> None:
+    """Whisper starts a line's first word at 0 through leading silence, heard or forced; it moves
+    to the sound's onset, 0.5 s here, within one video frame, and the next word stays put."""
+    said = [(" Who", 0.0, 0.9, 0.5), (" sleeps?", 0.9, 1.4, 0.5)]
+
+    class Heard(Asr):
+        def transcribe(self, *_: Any, **__: Any) -> tuple[list[Any], Any]:
+            seg = type("S", (), {"words": [type("W", (), {"word": w, "start": a, "end": b})
+                                           for w, a, b, _ in said]})  # fmt: skip
+            return [seg], type("Info", (), {"duration": 1.5})
+
+    monkeypatch.setitem(server.models, "asr", Heard())
+    monkeypatch.setattr(server, "force_align", lambda *_: said)
+    r = TestClient(server.app).post(
+        "/v1/align",
+        data={"text": "Who sleeps?", "forced": str(forced).lower()},
+        files={"file": ("t.wav", clip(silence=0.5, sound=1.0))},
+    )
+    assert r.status_code == 200, r.text
+    first, second = r.json()["timestamps"]
+    assert abs(first["start_time"] - 0.5) <= 1 / 30, first
+    assert first["end_time"] == 0.9 and second["start_time"] == 0.9
+
+
 def test_align_times_every_word_of_the_text_and_says_which_it_heard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setitem(server.models, "asr", Asr())
     r = TestClient(server.app).post(
-        "/v1/align", data={"text": "Who sleeps? Good night."}, files={"file": ("t.wav", b"x")}
+        "/v1/align", data={"text": "Who sleeps? Good night."}, files={"file": ("t.wav", clip())}
     )
     assert r.status_code == 200, r.text
     assert [t["word"] for t in r.json()["timestamps"]] == ["Who", "sleeps?", "Good", "night."]
@@ -244,7 +297,7 @@ def test_forced_align_times_the_text_itself_in_the_language_asked(
     r = TestClient(server.app).post(
         "/v1/align",
         data={"text": "नेपाल जा", "language": "ne", "forced": "true"},
-        files={"file": ("t.wav", b"x")},
+        files={"file": ("t.wav", clip(silence=0.1))},
     )
     assert r.status_code == 200, r.text
     assert seen == ["ne"] and r.json()["heard"] is None

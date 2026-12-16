@@ -4,6 +4,10 @@ times come from the audio. Kept free of the models so it is tested without them.
 import difflib
 import re
 
+import numpy as np
+
+HOP = 0.01  # 10 ms frames for the onset snap
+
 
 def _norm(word: str) -> str:
     return re.sub(r"[^a-z0-9]", "", word.lower())
@@ -62,3 +66,33 @@ def join_pieces(
         prob = sum(probs) / len(probs) if probs else 0.0
         out.append((w, last if start is None else start, last if end is None else end, prob))
     return out
+
+
+def snap_onsets(times: list[tuple], y: np.ndarray, sr: int = 16000) -> list[tuple]:
+    """Word times (word, start, end, ...) with the first word's start moved to where the sound
+    starts, and a word after a pause to where the sound resumes when that is within 0.25 s of
+    Whisper's start. Whisper starts the first word at 0 through any leading silence. The
+    measures are eleven's (audio.py, onset and gap_onsets): 10 ms RMS frames, the sound starting
+    at the first frame at 10% of the loudest, a pause at least 50 ms under 1% of it."""
+    n = int(HOP * sr)
+    r = np.sqrt(np.mean(np.square(y[: len(y) // n * n].reshape(-1, n)), axis=1))
+    if not times or not len(r) or r.max() <= 0:
+        return times
+    out = [list(t) for t in times]
+    ons, run = [], 0
+    for i, quiet in enumerate(r < 0.01 * r.max()):
+        if quiet:
+            run += 1
+            continue
+        if run * HOP >= 0.05 and i > run:
+            ons.append(i * HOP)
+        run = 0
+    for k in range(1, len(out)):
+        near = [t for t in ons if abs(t - out[k][1]) <= 0.25 and t > out[k - 1][1]]
+        if near:
+            t = min(near, key=lambda t: abs(t - out[k][1]))
+            out[k][1], out[k - 1][2] = t, min(out[k - 1][2], t)
+            out[k][2] = max(out[k][2], t + 0.05)
+    t = float(np.argmax(r >= 0.1 * r.max()) * HOP)
+    out[0][1], out[0][2] = t, max(out[0][2], t + 0.05)
+    return [tuple(round(v, 3) if isinstance(v, float) else v for v in w) for w in out]

@@ -7,7 +7,8 @@ voice-eleven (Kriflow/shortcraft-voice-eleven, src/voice_eleven/eleven.py and cl
 signal measures are vendored in audio.py, keep them in step; its word timing asks a speech
 engine's Whisper (ALIGN_ENDPOINT, the speech package's engine) to force-align the known text.
 
-Money: only `eleven_design` and `eleven_takes` spend, and only with params.confirm. Each
+Money: only `eleven_design` and `eleven_takes` spend, and only with params.confirm, or on their
+own when the quote is at most params.max_chars characters. Each
 computes its quote first (the same one the `eleven` tool writes for a gate) and refuses when the
 account's remaining characters, when readable, do not cover it. A call retried with the same
 idempotency key reuses what it already made.
@@ -274,14 +275,22 @@ def quote(
     }
 
 
-def spend_ok(q: dict[str, Any], confirm: bool) -> None:
-    """Refuse to spend without a person's yes (params.confirm, behind a gate) or with too few
+def spend_ok(q: dict[str, Any], confirm: bool, max_chars: int | None = None) -> None:
+    """Refuse to spend without a person's yes (params.confirm, behind a gate) or a cap the quote
+    fits (params.max_chars, spending on its own up to that many characters), or with too few
     characters left."""
     if not confirm:
-        raise ToolError(
-            f"{q['message']}. Nothing was made: this step spends, so it runs only with"
-            " params.confirm: true, after a gate on the `eleven` quote"
-        )
+        if max_chars is not None and q["characters"] > max_chars:
+            raise ToolError(
+                f"{q['message']}. Nothing was made: over params.max_chars ({max_chars}), so this"
+                " step needs params.confirm: true, after a gate on the `eleven` quote"
+            )
+        if max_chars is None:
+            raise ToolError(
+                f"{q['message']}. Nothing was made: this step spends, so it runs only with"
+                " params.confirm: true, after a gate on the `eleven` quote, or within"
+                " params.max_chars"
+            )
     if q["enough"] is False:
         raise ToolError(f"{q['message']}. Nothing was made")
 
@@ -479,7 +488,8 @@ def eleven_credits(
 
 @mcp.tool(
     description="PAID. Design previews for the script's designed voices (a description and a"
-    " seed): three per voice, to pick one at a gate. Only with params.confirm: true."
+    " seed): three per voice, to pick one at a gate. Only with params.confirm: true, or when"
+    " the quote is at most params.max_chars characters."
 )
 def eleven_design(
     idempotency_key: str = "",
@@ -490,13 +500,14 @@ def eleven_design(
     frontmatter: dict[str, Any] | None = None,
     who: list[str] | None = None,
     confirm: bool = False,
+    max_chars: int | None = None,
 ) -> dict[str, Any]:
     del frontmatter
     s = Script(input_path or (input_paths or [""])[0], assets_path)
     out = _out(output_path)
     done, mark = made(out.parent, "design", idempotency_key)
     q = _eleven(quote, s, "design", who=who, done=set(done))
-    spend_ok(q, confirm)
+    spend_ok(q, confirm, max_chars)
     folder = out.parent / "design"
     folder.mkdir(exist_ok=True)
     for w in s.designed(who):
@@ -527,7 +538,8 @@ def eleven_design(
 
 @mcp.tool(
     description="PAID. One take of each line of a saved voice (the world's eleven_voices or a"
-    " voice_id), on eleven_v4. Only with params.confirm: true."
+    " voice_id), on eleven_v4. Only with params.confirm: true, or when the quote is at most"
+    " params.max_chars characters."
 )
 def eleven_takes(
     idempotency_key: str = "",
@@ -539,6 +551,7 @@ def eleven_takes(
     lines: list[str] | None = None,
     take: int = 1,
     confirm: bool = False,
+    max_chars: int | None = None,
 ) -> dict[str, Any]:
     del frontmatter
     s = Script(input_path or (input_paths or [""])[0], assets_path)
@@ -547,7 +560,7 @@ def eleven_takes(
     todo = [ln for ln in s.saved_lines(lines) if ln["line"] not in done]
     ids = {ln["who"]: s.voice_id(ln["who"]) for ln in todo}  # every voice known before paying
     q = _eleven(quote, s, "takes", lines=lines, done=set(done))
-    spend_ok(q, confirm)
+    spend_ok(q, confirm, max_chars)
     folder = out.parent / "takes"
     folder.mkdir(exist_ok=True)
     for ln in todo:

@@ -102,7 +102,10 @@ connector tries them in the order its Speech engines Setting (`SPEECH_ENDPOINTS`
   clip and caching it, and `/health` says `"clips": true`. `model` `chatterbox` speaks with the
   full `ChatterboxTTS` instead, loaded on first use and conditioned per clip on its own, and
   takes `exaggeration`, `cfg_weight` and `temperature` (Voices, `options`); `/health` lists both
-  in `models`. `test_speech_server.py` checks this with fake models.
+  in `models`. `test_speech_server.py` checks this with fake models. Since speech 1.5.1 the first word starts where the sound
+  does, not at 0 through the take's leading silence (Whisper's habit, forced or heard), and a
+  word after a pause where the sound resumes, within 0.25 s of Whisper's time: the onset snaps
+  eleven makes, measured the same way (10 ms RMS frames), so every caller gets them.
 - On a host without an Apple GPU, Compose runs Chatterbox too: `docker compose -f
   speech/compose.yaml --profile chatterbox up -d --build`, with the Speech engines
   Setting `http://chatterbox:8881,http://kokoro:8880`. Its models stay in the

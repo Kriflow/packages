@@ -2,7 +2,7 @@
 # these into the installed version's folder (ADR 0026).
 [project]
 name = "kriflow-eleven"
-version = "1.1.0"
+version = "1.2.0"
 description = "ElevenLabs voices: designed voices, takes on saved voices, a voice track and its word timings"
 requires-python = ">=3.12,<3.13"
 license = "MIT"

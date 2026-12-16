@@ -55,7 +55,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
 
-from wordmatch import join_pieces, match_words
+from wordmatch import join_pieces, match_words, snap_onsets
 
 models: dict[str, Any] = {}
 """`tts` (Turbo) and `asr` once loaded, `full` (ChatterboxTTS) once first asked for, and `device`;
@@ -119,15 +119,22 @@ def whisper(load: Any) -> Any:
     return load(name, device="cpu", compute_type="int8")
 
 
+def decode(audio: Any) -> np.ndarray:
+    """Any audio file as faster-whisper hears it: mono 16 kHz float samples."""
+    from faster_whisper.audio import decode_audio
+
+    return decode_audio(audio, sampling_rate=16000)
+
+
 def force_align(
-    asr: Any, audio: Any, text: str, language: str
+    asr: Any, y: np.ndarray, text: str, language: str
 ) -> list[tuple[str, float, float, float]]:
-    """Forced alignment of `text`'s words on `audio` (a file), as openai-whisper's find_alignment:
-    Whisper's pieces (word, start, end, probability), seconds from the clip's start."""
-    from faster_whisper.audio import decode_audio, pad_or_trim
+    """Forced alignment of `text`'s words on `y` (16 kHz samples), as openai-whisper's
+    find_alignment: Whisper's pieces (word, start, end, probability), seconds from the clip's
+    start."""
+    from faster_whisper.audio import pad_or_trim
     from faster_whisper.tokenizer import Tokenizer
 
-    y = decode_audio(audio, sampling_rate=16000)
     if len(y) > 30 * 16000:
         raise HTTPException(400, "forced alignment takes a clip under 30 s")
     tok = Tokenizer(asr.hf_tokenizer, asr.model.is_multilingual, "transcribe", language)
@@ -312,15 +319,16 @@ def _stamps(words: list[tuple[str, float, float]]) -> list[dict[str, Any]]:
 def align(
     file: UploadFile, text: str = Form(), language: str = Form("en"), forced: bool = Form(False)
 ) -> dict[str, Any]:
+    y = decode(file.file)
     if forced:
         with asr_lock:
-            pieces = force_align(models["asr"], file.file, text, language)
+            pieces = force_align(models["asr"], y, text, language)
         times = join_pieces(text.split(), [(w.strip(), a, b, p) for w, a, b, p in pieces])
+        times = snap_onsets(times, y)
         stamps = [{**_stamps([(w, a, b)])[0], "probability": p} for w, a, b, p in times]
         return {"timestamps": stamps, "heard": None}
     with asr_lock:
-        segments, info = models["asr"].transcribe(
-            file.file, word_timestamps=True, language=language
-        )
+        segments, info = models["asr"].transcribe(y, word_timestamps=True, language=language)
         heard = [(w.word.strip(), w.start, w.end) for s in segments for w in s.words or []]
-    return {"timestamps": _stamps(match_words(text, heard, info.duration)), "heard": _stamps(heard)}
+    times = snap_onsets(match_words(text, heard, info.duration), y)
+    return {"timestamps": _stamps(times), "heard": _stamps(heard)}

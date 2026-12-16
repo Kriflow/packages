@@ -17,7 +17,22 @@ for a gate) and refuses, making nothing, when the account's remaining characters
 may read them, do not cover it. A workflow quotes with `eleven`, then a gate, then the paid
 stage with `confirm: true`. A paid call that failed partway and is retried with the same
 idempotency key reuses what it made and pays only for the rest; a send-back (a new key) makes
-new takes. Every paid call is a line in `credits.log` beside the stage's output: time, path,
+new takes.
+
+A stage can spend on its own up to a cap instead: with `params.max_chars` N, the paid tool runs
+without `confirm` when its quote is N characters or fewer, and above N refuses, making nothing,
+saying it needs `confirm: true` behind a gate. `confirm: true` spends whatever the cap says.
+With neither, it refuses, as before. The remaining-characters check applies either way.
+
+```yaml
+- connector: takes
+  calls: eleven
+  input: voice.json
+  output: takes.json
+  params: {tool: eleven_takes, max_chars: 1500}
+```
+
+Every paid call is a line in `credits.log` beside the stage's output: time, path,
 billed characters, characters sent.
 
 ## Setup
@@ -87,8 +102,8 @@ output JSON (`output`) and its files beside it.
 |---|---|---|
 | `eleven` | The quote: characters and calls a step would take, per designed voice and per line, and the account's remaining characters (`step`: `all`, `design` or `takes`; `lines`, `who` narrow it). | no |
 | `eleven_credits` | The account: characters used, limit, remaining. | no |
-| `eleven_design` | Three previews per designed voice (`who` narrows): `design/<who>_<n>.mp3`; the output (design.json) lists them with the seed and text. | yes, with `confirm` |
-| `eleven_takes` | One take of each saved voice's line (`lines` narrows; `take` numbers them): `takes/<line>_t<n>.mp3` and `.json` (the text spoken, the API's character alignment); the output is takes.json. | yes, with `confirm` |
+| `eleven_design` | Three previews per designed voice (`who` narrows): `design/<who>_<n>.mp3`; the output (design.json) lists them with the seed and text. | yes, with `confirm` or within `max_chars` |
+| `eleven_takes` | One take of each saved voice's line (`lines` narrows; `take` numbers them): `takes/<line>_t<n>.mp3` and `.json` (the text spoken, the API's character alignment); the output is takes.json. | yes, with `confirm` or within `max_chars` |
 | `eleven_assemble` | Inputs: the script, then takes.json and design.json. Cuts each designed voice's picked preview into its lines at measured silences (`params.pick`, as `{"T": 2}`, else the cast's `preview`), lays every take in order after its gap (trimmed to its speech, 30 ms before and 80 ms after, 10 ms fades), and times the words: `<name>-voice.wav` (48 kHz mono), `<name>-lines.json`, `<name>-words.json` and the output, timings.json. `align: false` skips the word timing. | no |
 | `eleven_align` | Inputs: any voice track and its lines.json (`[{line, who, text, start, end}]`); `language`. Writes timings.json and words.json beside it. | no |
 | `check_setup` | The Setup test. | no |
@@ -157,8 +172,8 @@ the design stage and the preview gate; one with only designed voices skips the t
 
 `tools/test_packages.sh <core checkout> eleven` runs them against a fake ElevenLabs (a local
 HTTP server): no real key is read, no request leaves the machine, no credits. They check the
-quote against voice-eleven's counting, that nothing is spent without `confirm` or with too few
-characters left, that a retried call never pays twice, that the key never reaches an error or a
+quote against voice-eleven's counting, that nothing is spent without `confirm` (or over
+`max_chars`) or with too few characters left, that a retried call never pays twice, that the key never reaches an error or a
 file, the Setup test, that a world's key wins over the shared one (the core's resolution), and
 the whole flow (quote, design, takes, assemble) over stdio MCP from the package's own
 environment, and word timing against a fake aligner: the form it is sent (the line's WAV, its

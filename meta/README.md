@@ -9,7 +9,8 @@ has not decided otherwise. Everything Kriflow knows of it is `kriflow-connector.
 It posts Reels to Instagram and the Facebook Page, a retry never posts twice, and it reads
 back their views as Outcomes. It also reads the comments of an Instagram post and replies to one
 (`comments`, `reply`) and deletes a comment of its own (`delete_comment`), for whoever calls its
-tools.
+tools. `recent` lists what was posted lately on both Platforms, so a workflow can pick up Reels
+posted by hand in the Instagram app.
 
 ## The stage
 
@@ -183,6 +184,20 @@ before 1.1.0 lacks it, so add it and sign in again once, or both fail saying so.
   deleted), so a caller may retry it. Any other error is answered as it is (`deleting the comment
   failed (<status>): <Meta's message>`), with `auth_failed` and the permission hint as for `reply`.
 
+- `recent` takes `since` (an ISO time; empty for just the newest) and `limit` (default 25) and
+  answers `posts`, newest first, each `{"instagram": {id, permalink, timestamp, caption,
+  media_product_type} | null, "facebook": {id, permalink, created_time, description} | null}`,
+  and `newest`, the latest time seen (or `since` when nothing is new), to pass as the next
+  `since`. It reads `GET <instagram>/media` and the Page's `GET <page>/video_reels`, both with
+  `since` in unix seconds, following the cursor until `limit` items or no more. A Reel shared
+  from the Instagram app to the Page has the caption as its description and is made seconds
+  (once 1 h 44 min) later, so each Instagram post is paired with the Facebook Reel of the same
+  caption (whitespace aside), else the nearest one made within 3 hours; one Facebook Reel pairs
+  once, and unpaired posts on either side come alone. A Platform Meta fails (a missing
+  permission, an error, a Page without Instagram) is named under `failed` while the other still
+  answers; both failing, or a refused token (`auth_failed`), fails the call. Everything posted
+  is listed, whoever posted it, so a caller keys what it keeps by the Instagram media id.
+
 A stage that posts only a Facebook draft (`platforms: [facebook]`, `visibility: draft`) posts
 privately and needs no gate (`private_when`); every stage with Instagram is gated.
 
@@ -203,7 +218,9 @@ notice per Platform. Then `comments` and `reply` against a fake comment thread: 
 of top-level comments and their fields, replies after their comment across their own pages,
 stopping after the pages with the cursor to go on from, a post's link, a missing permission,
 Meta's error, empty text and a refused token; `delete_comment` deleting, a comment already
-gone, Meta's other errors and a refused token. Then the package installed through the
+gone, Meta's other errors and a refused token. Then `recent`: pairing by caption, the nearest
+Reel in time when captions differ and each Reel paired once, one Platform failing while the
+other answers, both failing, and `since` with cursor paging up to `limit`. Then the package installed through the
 real install path, answering over stdio MCP in its sandbox, and a workflow with an Instagram stage
 and no gate refused when saved. Run it with `tools/test_packages.sh <core checkout> meta` from the repository
 root.

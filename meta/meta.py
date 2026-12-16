@@ -68,7 +68,14 @@ public reply to one comment (`<comment>/replies` with `message`) and answers its
 `delete_comment` deletes one comment the account wrote, or one on its own media (`DELETE
 <comment>`); a comment Meta says does not exist answers `deleted: false`, so a retry is safe.
 All three need `instagram_manage_comments` (with `instagram_basic` and `pages_read_engagement`);
-a sign-in without it fails saying to add it and sign in again."""
+a sign-in without it fails saying to add it and sign in again.
+
+`recent` lists what was posted since a time on both Platforms, so a workflow can pick up Reels
+the operator posted by hand: `<instagram>/media` and the Page's `video_reels`, newest first, by
+cursor. A Reel shared from the Instagram app to the Page has the caption as its description and
+is made seconds (once 1 h 44 min) later, so each Instagram post is paired with the Facebook Reel
+of the same caption, else the nearest one within PAIR_WINDOW; one Facebook Reel pairs once. A
+Platform Meta fails is named under `failed` while the other still answers."""
 
 import hashlib
 import json
@@ -1107,6 +1114,147 @@ def reply(comment: str, text: str) -> dict[str, str]:
 def delete_comment(comment: str) -> dict[str, bool]:
     with httpx.Client(timeout=30.0) as http:
         return delete_comment_of(http, os.environ, comment)
+
+
+# Recent: posts made in the apps by hand, each Instagram Reel beside its Facebook copy
+
+
+IG_RECENT_FIELDS = "id,timestamp,media_product_type,permalink,caption"
+FB_RECENT_FIELDS = "id,created_time,description,permalink_url"
+# A Reel shared from the Instagram app lands on the Page seconds later, once 1 h 44 min later.
+PAIR_WINDOW = timedelta(hours=3)
+
+
+def _utc(when: str) -> datetime:
+    at = _at(when)
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def _listed(
+    http: httpx.Client, token: str, path: str, what: str, fields: str, since: str, limit: int
+) -> list[dict[str, Any]]:
+    """Up to `limit` items of a newest-first list made at or after `since` (both Graph lists
+    take `since` in unix seconds), following the cursor."""
+    params = {"fields": fields, "limit": str(min(limit, 100))}
+    if since:
+        params["since"] = str(int(_utc(since).timestamp()))
+    found: list[dict[str, Any]] = []
+    while len(found) < limit:
+        listed = _call(http, "GET", path, what, token, params)
+        page = listed.get("data") or []
+        found += page
+        paging = listed.get("paging") or {}
+        after = (paging.get("cursors") or {}).get("after")
+        if not page or not paging.get("next") or not after:
+            break
+        params["after"] = after
+    return found[:limit]
+
+
+def _text(caption: Any) -> str:
+    return " ".join(str(caption or "").split())
+
+
+def pair(
+    instagram: list[dict[str, Any]], facebook: list[dict[str, Any]]
+) -> list[dict[str, Any] | None]:
+    """The Facebook copy of each Instagram Reel, by index (None without one): the same caption
+    first, else the nearest in time within PAIR_WINDOW. A Facebook Reel pairs at most once."""
+    copies: list[dict[str, Any] | None] = [None] * len(instagram)
+    free = list(facebook)
+
+    def apart(ig: Mapping[str, Any], fb: Mapping[str, Any]) -> timedelta:
+        return abs(_utc(str(fb["created_time"])) - _utc(str(ig["timestamp"])))
+
+    def take(i: int, fits: Callable[[Mapping[str, Any]], bool]) -> None:
+        if fitting := [fb for fb in free if fits(fb)]:
+            copies[i] = min(fitting, key=lambda fb: apart(instagram[i], fb))
+            free.remove(copies[i])
+
+    for i, ig in enumerate(instagram):
+        if caption := _text(ig.get("caption")):
+            take(i, lambda fb, c=caption: _text(fb.get("description")) == c)
+    for i, ig in enumerate(instagram):
+        if copies[i] is None:
+            take(i, lambda fb, ig=ig: apart(ig, fb) <= PAIR_WINDOW)
+    return copies
+
+
+def recent_of(
+    http: httpx.Client, env: Mapping[str, str], since: str = "", limit: int = 25
+) -> dict[str, Any]:
+    """The posts made since `since` on Instagram and the Page, newest first, each Instagram Reel
+    with its Facebook copy; a Platform Meta fails is named under `failed`, the other still
+    answers. `newest` is the latest time seen, to pass back as `since`."""
+    if since:
+        try:
+            _utc(since)
+        except ValueError as exc:
+            raise ToolError(f"since {since!r} is not an ISO time") from exc
+    who, token = account_of(http, env), token_of(env)
+    found: dict[str, list[dict[str, Any]]] = {"instagram": [], "facebook": []}
+    failed: dict[str, str] = {}
+    lists = {
+        "instagram": (f"{who['instagram']}/media", "listing the Instagram posts", IG_RECENT_FIELDS),
+        "facebook": (f"{who['page']}/video_reels", "listing the Page's Reels", FB_RECENT_FIELDS),
+    }
+    for platform, (path, what, fields) in lists.items():
+        if platform == "instagram" and not who["instagram"]:
+            failed[platform] = "the Page has no linked Instagram account"
+            continue
+        try:
+            found[platform] = _listed(http, token, path, what, fields, since, limit)
+        except ToolError as exc:
+            if str(exc).startswith("auth_failed"):
+                raise
+            failed[platform] = str(exc)
+    if len(failed) == len(PLATFORMS):
+        raise ToolError("; ".join(f"{p}: {failed[p]}" for p in PLATFORMS))
+
+    instagram, facebook = found["instagram"], found["facebook"]
+    copies = pair(instagram, facebook)
+    paired = {id(fb) for fb in copies if fb}
+    posts = [
+        {"instagram": _ig_post(ig), "facebook": _fb_post(fb) if fb else None, "at": ig["timestamp"]}
+        for ig, fb in zip(instagram, copies, strict=True)
+    ] + [
+        {"instagram": None, "facebook": _fb_post(fb), "at": fb["created_time"]}
+        for fb in facebook
+        if id(fb) not in paired
+    ]
+    posts.sort(key=lambda p: _utc(str(p["at"])), reverse=True)
+    newest = _utc(str(posts[0]["at"])).isoformat() if posts else since
+    out = {"posts": [{k: v for k, v in p.items() if k != "at"} for p in posts], "newest": newest}
+    return out | ({"failed": failed} if failed else {})
+
+
+def _ig_post(ig: Mapping[str, Any]) -> dict[str, Any]:
+    keys = ("permalink", "timestamp", "caption", "media_product_type")
+    return {"id": str(ig["id"]), **{k: ig.get(k) for k in keys}}
+
+
+def _fb_post(fb: Mapping[str, Any]) -> dict[str, Any]:
+    link = str(fb.get("permalink_url") or f"https://www.facebook.com/reel/{fb['id']}")
+    if link.startswith("/"):  # Meta answers the Page's own path for some Reels
+        link = f"https://www.facebook.com{link}"
+    return {
+        "id": str(fb["id"]),
+        "permalink": link,
+        "created_time": fb.get("created_time"),
+        "description": fb.get("description"),
+    }
+
+
+@mcp.tool(
+    description="The posts made on the Instagram account and the Facebook Page since `since` (ISO"
+    " time; empty: the newest `limit`), newest first, as {instagram, facebook} pairs: a Reel"
+    " shared from the Instagram app to the Page is one pair, matched by caption, else by time."
+    " Either side may be null. `newest` is the latest time seen, to pass as the next `since`;"
+    " `failed` names a Platform Meta failed while the other still answers."
+)
+def recent(since: str = "", limit: int = 25) -> dict[str, Any]:
+    with httpx.Client(timeout=60.0) as http:
+        return recent_of(http, os.environ, since, limit)
 
 
 if __name__ == "__main__":  # pragma: no cover - started as a subprocess

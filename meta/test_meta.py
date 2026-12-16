@@ -1189,6 +1189,151 @@ def test_a_refused_token_fails_reading_comments_as_an_auth_failure() -> None:
         comments(thread(refused=expired))
 
 
+# recent: posts made by hand, each Instagram Reel beside its Facebook copy
+
+
+def ig(n: int, at: str, caption: str) -> dict[str, Any]:
+    link = f"https://www.instagram.com/reel/R{n}/"
+    return {"id": f"m{n}", "timestamp": at, "caption": caption, "permalink": link}
+
+
+def fb(n: int, at: str, description: str) -> dict[str, Any]:
+    return {"id": f"v{n}", "created_time": at, "description": description}
+
+
+def graph_of(
+    media: list[dict[str, Any]], reels: list[dict[str, Any]], down: str = "", per_page: int = 100
+) -> Any:
+    """The Graph API listing `media` and the Page's `reels`, newest first, `per_page` a page by
+    cursor, honouring `since`; `down` (a path) answers Meta's error."""
+    seen: list[httpx.Request] = []
+
+    def graph(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        path, q = request.url.path.removeprefix("/v26.0/"), request.url.params
+        if path == "me":
+            return httpx.Response(
+                200, json={"id": "p1", "instagram_business_account": {"id": "ig1"}}
+            )
+        if path == down:
+            return httpx.Response(403, json={"error": {"message": "nope", "code": 10}})
+        items, key = {"ig1/media": (media, "timestamp"), "p1/video_reels": (reels, "created_time")}[
+            path
+        ]
+        since = int(q.get("since", 0))
+        items = [i for i in items if meta._utc(i[key]).timestamp() >= since]
+        start = int(q.get("after", 0))
+        page = items[start : start + per_page]
+        more = start + per_page < len(items)
+        paging = {"cursors": {"after": str(start + per_page)}, "next": "x"} if more else {}
+        return httpx.Response(200, json={"data": page, "paging": paging})
+
+    graph.seen = seen  # type: ignore[attr-defined]
+    return graph
+
+
+def recent(graph: Any, **kwargs: Any) -> dict[str, Any]:
+    with httpx.Client(transport=httpx.MockTransport(graph)) as http:
+        return meta.recent_of(http, {"META_ACCESS_TOKEN": "page-tok"}, **kwargs)
+
+
+def ids(answer: dict[str, Any]) -> list[tuple[str | None, str | None]]:
+    return [
+        ((p["instagram"] or {}).get("id"), (p["facebook"] or {}).get("id")) for p in answer["posts"]
+    ]
+
+
+def test_recent_pairs_each_reel_with_the_facebook_copy_of_its_caption() -> None:
+    media = [
+        ig(2, "2026-12-16T12:00:00+0000", "Cats  sleep\n\n#cats"),
+        ig(1, "2026-12-16T10:00:00+0000", "Owls"),
+    ]
+    # the shared copy of m1 came 1 h 44 min later, after m2's; v3 is a Page-only Reel
+    reels = [
+        fb(3, "2026-12-16T13:00:00+0000", "Only on the Page"),
+        fb(2, "2026-12-16T12:00:04+0000", "Cats sleep #cats"),
+        fb(1, "2026-12-16T11:44:00+0000", "Owls"),
+    ]
+    answer = recent(graph_of(media, reels))
+    assert ids(answer) == [(None, "v3"), ("m2", "v2"), ("m1", "v1")]
+    first = answer["posts"][1]
+    assert first["instagram"] == {
+        "id": "m2",
+        "permalink": "https://www.instagram.com/reel/R2/",
+        "timestamp": "2026-12-16T12:00:00+0000",
+        "caption": "Cats  sleep\n\n#cats",
+        "media_product_type": None,
+    }
+    assert first["facebook"] == {
+        "id": "v2",
+        "permalink": "https://www.facebook.com/reel/v2",
+        "created_time": "2026-12-16T12:00:04+0000",
+        "description": "Cats sleep #cats",
+    }
+    assert answer["newest"] == "2026-12-16T13:00:00+00:00"
+    assert "failed" not in answer
+
+
+def test_recent_falls_back_to_the_nearest_reel_in_time_and_pairs_each_once() -> None:
+    media = [
+        ig(2, "2026-12-16T12:00:00+0000", "edited on Instagram"),
+        ig(1, "2026-12-16T09:00:00+0000", "too far from any copy"),
+    ]
+    reels = [
+        fb(2, "2026-12-16T12:00:03+0000", "first draft"),
+        fb(1, "2026-12-16T15:00:00+0000", ""),
+    ]
+    # v1 is 3 h from m2 but m2 already has v2; m1 is 6 h from v1, past the window
+    assert ids(recent(graph_of(media, reels))) == [(None, "v1"), ("m2", "v2"), ("m1", None)]
+    # two Reels with the same caption take one copy each, the nearest first
+    twins = [ig(2, "2026-12-16T12:00:00+0000", "Same"), ig(1, "2026-12-16T10:00:00+0000", "Same")]
+    copies = [fb(2, "2026-12-16T12:00:02+0000", "Same"), fb(1, "2026-12-16T10:00:02+0000", "Same")]
+    assert ids(recent(graph_of(twins, copies))) == [("m2", "v2"), ("m1", "v1")]
+
+
+def test_recent_with_one_platform_failing_answers_the_other() -> None:
+    media = [ig(1, "2026-12-16T10:00:00+0000", "Owls")]
+    reels = [fb(1, "2026-12-16T10:00:02+0000", "Owls")]
+    answer = recent(graph_of(media, reels, down="p1/video_reels"))
+    assert ids(answer) == [("m1", None)]
+    assert answer["failed"]["facebook"].startswith("listing the Page's Reels failed (403): nope")
+    answer = recent(graph_of(media, reels, down="ig1/media"))
+    assert ids(answer) == [(None, "v1")] and set(answer["failed"]) == {"instagram"}
+
+
+def test_recent_fails_when_both_platforms_fail_or_the_token_is_refused() -> None:
+    def broken(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/me"):
+            return httpx.Response(200, json={"id": "p1", "instagram_business_account": {"id": "i"}})
+        return httpx.Response(500, json={"error": {"message": "try later", "code": 2}})
+
+    with pytest.raises(ToolError, match="instagram: listing the Instagram posts failed"):
+        recent(broken)
+    expired = {"message": "Error validating access token", "type": "OAuthException", "code": 190}
+    with pytest.raises(ToolError, match="^auth_failed"):
+        recent(thread(refused=expired))
+
+
+def test_recent_reads_since_a_time_page_by_page_up_to_its_limit() -> None:
+    media = [ig(n, f"2026-12-16T{n:02}:00:00+0000", f"post {n}") for n in range(9, 0, -1)]
+    graph = graph_of(media, [], per_page=2)
+    answer = recent(graph, since="2026-12-16T05:00:00Z")
+    assert ids(answer) == [(f"m{n}", None) for n in (9, 8, 7, 6, 5)]
+    assert answer["newest"] == "2026-12-16T09:00:00+00:00"
+    listed = [r for r in graph.seen if r.url.path.endswith("/media")]
+    assert {r.url.params["since"] for r in listed} == {"1797397200"}  # 05:00 UTC
+    assert len(listed) == 3  # pages of 2 until Meta has no more
+    graph = graph_of(media, [], per_page=2)
+    assert len(recent(graph, limit=3)["posts"]) == 3
+    assert len([r for r in graph.seen if r.url.path.endswith("/media")]) == 2
+    # nothing new keeps `since` as `newest`, so the next call asks from the same time
+    assert recent(graph_of([], []), since="2026-12-17T00:00:00+00:00")["newest"] == (
+        "2026-12-17T00:00:00+00:00"
+    )
+    with pytest.raises(ToolError, match="not an ISO time"):
+        recent(graph_of([], []), since="yesterday")
+
+
 def test_the_manifest_declares_a_world_sign_in_the_package_finishes() -> None:
     m = read_manifest(HERE)
     assert (m["name"], m["kind"], m["stage_types"]) == ("meta", "publish", ["connector"])
@@ -1244,6 +1389,7 @@ def test_the_installed_package_answers_over_stdio_in_its_sandbox(tmp_path: Path)
         "outcomes",
         "preview",
         "publish",
+        "recent",
         "reply",
         "signed_in",
     ]

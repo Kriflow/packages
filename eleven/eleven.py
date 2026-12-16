@@ -4,7 +4,8 @@ file).
 
 The ElevenLabs calls, the quote, the design text and the track's assembly are ported from
 voice-eleven (Kriflow/shortcraft-voice-eleven, src/voice_eleven/eleven.py and cli.py); the
-signal measures and Whisper alignment are vendored in audio.py. Keep them in step.
+signal measures are vendored in audio.py, keep them in step; its word timing asks a speech
+engine's Whisper (ALIGN_ENDPOINT, the speech package's engine) to force-align the known text.
 
 Money: only `eleven_design` and `eleven_takes` spend, and only with params.confirm. Each
 computes its quote first (the same one the `eleven` tool writes for a gate) and refuses when the
@@ -33,6 +34,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 os.environ.setdefault("NUMBA_CACHE_DIR", str(Path(tempfile.gettempdir()) / "numba"))
 
 KEY_ENV = "ELEVENLABS_API_KEY"
+ALIGN_ENV = "ALIGN_ENDPOINT"
+"""A speech engine's URL (the speech package's engine), whose Whisper times the words."""
 DESIGN_MODEL, SPEAK_MODEL = "eleven_ttv_v4", "eleven_v4"  # ttv_v4 voices only sound right on v4
 DIALOGUE = "/v1/text-to-dialogue/with-timestamps?output_format=mp3_44100_128"
 VOICES = "eleven_voices"
@@ -416,9 +419,16 @@ def timings(track, lines: list[dict], words: list[dict], file: str, name: str) -
 def word_times(track, lines: list[dict], lang: str, respelled=None, snap: bool = True) -> list:
     import audio as A
 
-    if why := A.whisper_ready():
-        raise ToolError(f"cannot time the words: {why}; set params.align: false to skip it")
-    return A.align_lines(track, lines, lang, respelled=respelled, snap=snap)
+    endpoint = os.environ.get(ALIGN_ENV, "").strip()
+    if not endpoint:
+        raise ToolError(
+            f"cannot time the words: no aligner; set Aligner on the package's Setup ({ALIGN_ENV}),"
+            " a speech engine's URL, or params.align: false to skip it"
+        )
+    try:
+        return A.align_lines(track, lines, lang, endpoint, respelled=respelled, snap=snap)
+    except A.AlignError as e:
+        raise ToolError(f"cannot time the words: {e}") from e
 
 
 # ---- tools ----

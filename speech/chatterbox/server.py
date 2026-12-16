@@ -9,7 +9,11 @@ POST /v1/audio/speech  OpenAI-style JSON {"input", "voice", "response_format": "
 POST /v1/align         form fields `file` (audio) and `text`: {"timestamps": [{"word", "start_time",
                        "end_time"}]}, the shape Kokoro-FastAPI's captioned speech returns, each
                        word of the text timed, and `heard`, the words Whisper heard in that shape,
-                       so a caller can tell what was never said
+                       so a caller can tell what was never said. Optional `language`, a Whisper
+                       code as ne (default en). `forced` true times the text itself by forced
+                       alignment instead (a clip under 30 s): each timestamp then has
+                       `probability`, Whisper's mean token probability for the word (under about
+                       0.15 it was most likely not said), and `heard` is null
 POST /unload           drops both Chatterbox models now, as an idle unload does: the speech
                        connector asks before it lets the gpu Slot go, so a render holding it next
                        gets the GPU memory (Kriflow/kriflow#515). {"unloaded": bool}; a take in
@@ -22,8 +26,10 @@ GET  /health           ok once the server is up, with `loaded` (the models in me
 A take that runs out of GPU memory is answered 503 with "out of GPU memory: <the error>", its
 cache given back; the speech connector unloads the models and asks again, the same voice.
 
-faster-whisper loads at start; Turbo loads on the first take. Chatterbox runs on an NVIDIA GPU
-(CUDA) or the Apple GPU (MPS) when there is one, else on the CPU; faster-whisper runs on the CPU.
+faster-whisper (WHISPER_MODEL, default the multilingual medium) loads at start; Turbo loads on the
+first take. Chatterbox runs on an NVIDIA GPU (CUDA) or the Apple GPU (MPS) when there is one, else
+on the CPU; faster-whisper on an NVIDIA GPU when there is one and it works (int8_float16, about
+1 GB), else on the CPU (WHISPER_DEVICE cpu or cuda forces one).
 
 After CHATTERBOX_IDLE_UNLOAD seconds without a take (default 120; 0 loads Turbo at start and keeps
 both forever) both Chatterbox models and their cached voices are dropped and the GPU memory is
@@ -49,7 +55,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
 
-from wordmatch import match_words
+from wordmatch import join_pieces, match_words
 
 models: dict[str, Any] = {}
 """`tts` (Turbo) and `asr` once loaded, `full` (ChatterboxTTS) once first asked for, and `device`;
@@ -89,10 +95,46 @@ async def lifespan(_app: FastAPI):
     models["device"] = device(torch)
     if IDLE_UNLOAD <= 0:
         models["tts"] = ChatterboxTurboTTS.from_pretrained(device=models["device"])
-    models["asr"] = WhisperModel("small.en", device="cpu", compute_type="int8")
+    models["asr"] = whisper(WhisperModel)
     if IDLE_UNLOAD > 0:
         threading.Thread(target=_watch_idle, daemon=True).start()
     yield
+
+
+def whisper(load: Any) -> Any:
+    """faster-whisper on the GPU when there is one and a clip of silence goes through it there (its
+    CUDA libraries can be missing), else on the CPU."""
+    import ctranslate2
+
+    name, want = os.environ.get("WHISPER_MODEL", "medium"), os.environ.get("WHISPER_DEVICE", "")
+    if want != "cpu" and ctranslate2.get_cuda_device_count() > 0:
+        try:
+            model = load(name, device="cuda", compute_type="int8_float16")
+            list(model.transcribe(np.zeros(16000, np.float32), language="en")[0])
+            return model
+        except Exception as exc:  # noqa: BLE001
+            if want == "cuda":
+                raise
+            print(f"faster-whisper falls back to the CPU: {exc}", flush=True)
+    return load(name, device="cpu", compute_type="int8")
+
+
+def force_align(
+    asr: Any, audio: Any, text: str, language: str
+) -> list[tuple[str, float, float, float]]:
+    """Forced alignment of `text`'s words on `audio` (a file), as openai-whisper's find_alignment:
+    Whisper's pieces (word, start, end, probability), seconds from the clip's start."""
+    from faster_whisper.audio import decode_audio, pad_or_trim
+    from faster_whisper.tokenizer import Tokenizer
+
+    y = decode_audio(audio, sampling_rate=16000)
+    if len(y) > 30 * 16000:
+        raise HTTPException(400, "forced alignment takes a clip under 30 s")
+    tok = Tokenizer(asr.hf_tokenizer, asr.model.is_multilingual, "transcribe", language)
+    mel = pad_or_trim(asr.feature_extractor(y))
+    tokens = tok.encode(" " + text.strip())
+    found = asr.find_alignment(tok, [tokens], asr.encode(mel), len(y) // 160)[0]
+    return [(w["word"], w["start"], w["end"], w["probability"]) for w in found]
 
 
 def _watch_idle() -> None:
@@ -267,8 +309,18 @@ def _stamps(words: list[tuple[str, float, float]]) -> list[dict[str, Any]]:
 
 
 @app.post("/v1/align")
-def align(file: UploadFile, text: str = Form()) -> dict[str, list[dict[str, Any]]]:
+def align(
+    file: UploadFile, text: str = Form(), language: str = Form("en"), forced: bool = Form(False)
+) -> dict[str, Any]:
+    if forced:
+        with asr_lock:
+            pieces = force_align(models["asr"], file.file, text, language)
+        times = join_pieces(text.split(), [(w.strip(), a, b, p) for w, a, b, p in pieces])
+        stamps = [{**_stamps([(w, a, b)])[0], "probability": p} for w, a, b, p in times]
+        return {"timestamps": stamps, "heard": None}
     with asr_lock:
-        segments, info = models["asr"].transcribe(file.file, word_timestamps=True, language="en")
+        segments, info = models["asr"].transcribe(
+            file.file, word_timestamps=True, language=language
+        )
         heard = [(w.word.strip(), w.start, w.end) for s in segments for w in s.words or []]
     return {"timestamps": _stamps(match_words(text, heard, info.duration)), "heard": _stamps(heard)}

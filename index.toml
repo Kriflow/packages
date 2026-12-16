@@ -51,18 +51,16 @@ permissions = [
 
 [[packages]]
 name = "eleven"
-description = "Voices a cast's lines with ElevenLabs, designed voices and a world's saved ones, quoting the characters before any spend, then lays one voice track and times its words with Whisper."
+description = "Voices a cast's lines with ElevenLabs, designed voices and a world's saved ones, quoting the characters before any spend, then lays one voice track and times its words with a speech engine's Whisper."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "eleven"
-ref = "eleven-v1.0.0"
+ref = "eleven-v1.1.0"
 contract = 3
 permissions = [
   "network: api.elevenlabs.io",
   "install_network: pypi.org",
   "install_network: files.pythonhosted.org",
-  "install_network: download.pytorch.org",
-  "install_network: download-r2.pytorch.org",
-  "install_network: openaipublic.azureedge.net",
+  "services: aligner",
   "owned_folders: eleven_voices",
   "credentials: ELEVENLABS_API_KEY",
 ]
@@ -203,7 +201,7 @@ name = "speech"
 description = "Voices a script, one take per scene, with word timings and cut points. Needs a speech engine (its README, Speech engines)."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "speech"
-ref = "speech-v1.4.1"
+ref = "speech-v1.5.0"
 contract = 3
 permissions = [
   "install_network: pypi.org",

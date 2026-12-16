@@ -227,3 +227,28 @@ def test_a_take_out_of_gpu_memory_is_answered_503_saying_so(
     r = TestClient(server.app).post("/v1/audio/speech", json={"input": "Who sleeps?"})
     assert r.status_code == 503 and freed == [True]
     assert r.json()["detail"].startswith("out of GPU memory: CUDA out of memory")
+
+
+def test_forced_align_times_the_text_itself_in_the_language_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """eleven's way: known words timed by forced alignment, each with Whisper's probability."""
+    seen: list[str] = []
+
+    def force(asr: Any, audio: Any, text: str, language: str) -> list[Any]:
+        seen.append(language)
+        return [(" ने", 0.1, 0.2, 0.5), ("पाल", 0.2, 0.5, 0.5), (" जा", 0.6, 0.9, 0.1)]
+
+    monkeypatch.setitem(server.models, "asr", Asr())
+    monkeypatch.setattr(server, "force_align", force)
+    r = TestClient(server.app).post(
+        "/v1/align",
+        data={"text": "नेपाल जा", "language": "ne", "forced": "true"},
+        files={"file": ("t.wav", b"x")},
+    )
+    assert r.status_code == 200, r.text
+    assert seen == ["ne"] and r.json()["heard"] is None
+    assert r.json()["timestamps"] == [
+        {"word": "नेपाल", "start_time": 0.1, "end_time": 0.5, "probability": 0.5},
+        {"word": "जा", "start_time": 0.6, "end_time": 0.9, "probability": 0.1},
+    ]

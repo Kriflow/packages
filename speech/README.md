@@ -83,12 +83,19 @@ connector tries them in the order its Speech engines Setting (`SPEECH_ENDPOINTS`
   it natively there, not in Docker; elsewhere it runs on the CPU.
 - Besides speech it serves `POST /v1/align`: form fields `file` (a take) and `text` (what it says)
   give `{"timestamps": [{"word", "start_time", "end_time"}]}` in seconds, the shape Kokoro-FastAPI's
-  `/dev/captioned_speech` returns with its speech. faster-whisper (`small.en`, CPU) hears the words
+  `/dev/captioned_speech` returns with its speech. faster-whisper hears the words
   and they are matched back to the text, so the text's spelling wins; words it missed or merged
   share the gap between their heard neighbours. Since speech 1.3.5 it also answers `heard`, the
   words faster-whisper heard in the same shape, which the connector checks every take against
   (rebuild the engine after upgrading: `docker compose -f speech/compose.yaml --profile
-  chatterbox-gpu up -d --build`). Speech takes an optional `seed` for repeatable
+  chatterbox-gpu up -d --build`). Since speech 1.5.0 the model is the multilingual `medium`
+  (`WHISPER_MODEL`; it was `small.en`), on an NVIDIA GPU when there is one and a clip of silence
+  goes through it there (int8_float16, about 1 GB of GPU memory), else on the CPU
+  (`WHISPER_DEVICE` `cpu` or `cuda` forces one), and `/v1/align` takes two optional fields:
+  `language`, a Whisper code as `ne` (default `en`, as before), and `forced`, `true` to time the
+  text itself by forced alignment instead of matching what was heard (a clip under 30 s), each
+  timestamp then carrying `probability` and `heard` null. The [eleven](../eleven) package times
+  its words this way (its Aligner Setting), so both share one Whisper. Speech takes an optional `seed` for repeatable
   takes; it returns 16-bit WAV only, and Turbo speaks its built-in voice whatever `voice` says,
   unless the request is a multipart form (the same fields) with a `reference` file: then it
   clones that clip (5 to 10 s of speech; a shorter one is a 400), conditioning Turbo once per

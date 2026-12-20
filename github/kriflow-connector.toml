@@ -1,7 +1,7 @@
 # The github connector (README.md beside this file): the GitHub CLI for stages, plus open_pr, the
 # one write gh lacks without a clone. Off until a world enables it.
 name = "github"
-version = "2.0.0"
+version = "2.1.0"
 contract = 3
 label = "GitHub"
 about = "The GitHub CLI (gh) for stages, as far as the token allows, plus open_pr: a stage's files committed under one folder on a new branch, as a pull request."
@@ -9,7 +9,7 @@ kind = "tool"
 stage_types = ["swarm", "connector"]
 enable_by_default = false
 
-planner_notes = """Tools: gh (args: gh's arguments as a list, no shell; cwd: a folder inside the stage folder; answers exit_code, stdout, stderr; in a connector stage stdout is the output file and a non-zero exit fails it) and open_pr (also the default tool github): inputs are the files, committed as <folder>/<file name> on a new branch; params repo, base (main), branch, folder, title, body, and vars (an input file name whose frontmatter fills {name} in those); output pr.md. Pick the tool with params.tool. gh auth, config, extension, alias, codespace, secret, variable, attestation, ssh-key and gpg-key are refused."""
+planner_notes = """Tools: gh (args: gh's arguments as a list, no shell; cwd: a folder inside the stage folder; answers exit_code, stdout, stderr; in a connector stage stdout is the output file and a non-zero exit fails it) and open_pr (also the default tool github): inputs are the files, committed as <folder>/<file name> on a new branch (a .zip input is unpacked under folder with its subfolders; update: true adds a commit to the branch's open pull request, replacing the folder's contents); params repo, base (main), branch, folder, title, body, and vars (an input file name whose frontmatter fills {name} in those); output pr.md. Pick the tool with params.tool. gh auth, config, extension, alias, codespace, secret, variable, attestation, ssh-key and gpg-key are refused."""
 
 runtime = "uv"
 # Its Python beside it (uv), then the gh release for Linux x64 (fetch.py, checked against a
@@ -42,7 +42,11 @@ type = "string"
 description = "open_pr: the new branch, as reel/<slug>"
 [params.properties.folder]
 type = "string"
-description = "open_pr: the repository folder the files go under; must not exist on base"
+description = "open_pr: the repository folder the files go under; must not exist on base (unless update)"
+[params.properties.update]
+type = "boolean"
+default = false
+description = "open_pr: add one commit to the branch's open pull request, making the folder hold exactly the inputs (removed files deleted), instead of refusing an existing branch"
 [params.properties.title]
 type = "string"
 description = "open_pr: the pull request's title, also the commit message"
@@ -51,7 +55,7 @@ type = "string"
 description = "open_pr: the pull request's description"
 
 [[inputs]]
-description = "open_pr: the files to commit, each as <folder>/<its file name>"
+description = "open_pr: the files to commit, each as <folder>/<its file name>; a .zip is unpacked under <folder> with its subfolders"
 media_type = "application/octet-stream"
 
 [[outputs]]

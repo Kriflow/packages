@@ -7,12 +7,14 @@ setup or keys are refused, and the token is redacted from what it answers. The t
 permissions are the real limit.
 
 `open_pr` (also `github`, the default tool of a connector stage calling this package) commits
-the stage's `input_paths`, each as `<folder>/<its file name>`, in one commit on a new `branch` on
+the stage's `input_paths`, each as `<folder>/<its file name>` (a .zip unpacked there with its
+subfolders), in one commit on a new `branch` on
 top of `base` (git data API: blobs, a tree, a commit, a ref), then opens a pull request. A retry
 is safe: an open pull request from the branch is returned as it is, and a branch whose only
 commit holds the same files gets its pull request. A branch with other commits, a folder already
-on base and a folder outside the repository are refused. `check_token` is its Setup test. The
-token arrives as `GITHUB_TOKEN` and is never logged or answered.
+on base and a folder outside the repository are refused. With `update`, a branch with an open
+pull request instead gets one more commit whose <folder>/ holds exactly the inputs. `check_token`
+is its Setup test. The token arrives as `GITHUB_TOKEN` and is never logged or answered.
 """
 
 import base64
@@ -20,8 +22,10 @@ import os
 import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
@@ -87,40 +91,117 @@ def _folder(folder: str) -> str:
     return str(p)
 
 
-def files_of(folder: str, input_paths: list[str]) -> dict[str, bytes]:
-    """Repository path to content: each input as <folder>/<its file name>."""
+FILE_MAX = 100 * 1024 * 1024
+"""Bytes in one file: GitHub's own limit."""
+TOTAL_MAX = 200 * 1024 * 1024
+"""Bytes in all the files of one commit."""
+EXEC = "100755"
+FILE = "100644"
+
+
+def _unzip(src: Path, root: str, out: dict[str, tuple[bytes, str]], total: int) -> int:
+    """Each regular file of the zip as <root>/<its path in the zip>, folders kept."""
+    with zipfile.ZipFile(src) as z:
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename
+            unix = info.external_attr >> 16
+            if stat.S_IFMT(unix) not in (0, stat.S_IFREG):
+                raise ToolError(f"github refuses {name!r} in {src.name}: not a regular file")
+            parts = PurePosixPath(name).parts
+            if name.startswith("/") or "\\" in name or ".." in parts or not parts:
+                raise ToolError(f"github refuses {name!r} in {src.name}: it escapes {root}/")
+            total = _add(out, str(PurePosixPath(root, *parts)), info.file_size, total, name)
+            data = z.read(info)
+            if len(data) != info.file_size:
+                raise ToolError(f"github: {name!r} in {src.name} is not the size it claims")
+            mode = EXEC if name.endswith(".sh") or unix & 0o111 else FILE
+            out[str(PurePosixPath(root, *parts))] = (data, mode)
+    return total
+
+
+def _add(out: dict[str, Any], target: str, size: int, total: int, name: str) -> int:
+    if target in out:
+        raise ToolError(f"github: two inputs both give {target}")
+    if size > FILE_MAX:
+        raise ToolError(f"github: {name} is over {FILE_MAX // 2**20} MB, GitHub's file limit")
+    if total + size > TOTAL_MAX:
+        raise ToolError(f"github: the files are over {TOTAL_MAX // 2**20} MB in all")
+    return total + size
+
+
+def files_of(folder: str, input_paths: list[str]) -> dict[str, tuple[bytes, str]]:
+    """Repository path to (content, mode): each input as <folder>/<its file name>, a .zip
+    unpacked under <folder> with its subfolders."""
     root = _folder(folder)
-    out: dict[str, bytes] = {}
+    out: dict[str, tuple[bytes, str]] = {}
+    total = 0
     for path in input_paths:
         src = Path(path)
         if not src.is_file():
             raise ToolError(f"github: input {path!r} is no file")
+        if src.suffix.lower() == ".zip":
+            total = _unzip(src, root, out, total)
+            continue
         target = str(PurePosixPath(root) / src.name)
         if not target.startswith(root + "/") or ".." in PurePosixPath(target).parts:
             raise ToolError(f"github refuses {target!r}: it is outside {root}/")
-        if target in out:
-            raise ToolError(f"github: two inputs are both named {src.name}")
-        out[target] = src.read_bytes()
+        total = _add(out, target, src.stat().st_size, total, src.name)
+        out[target] = (src.read_bytes(), EXEC if src.name.endswith(".sh") else FILE)
     if not out:
         raise ToolError("github needs inputs: the files to commit")
     return out
 
 
-def _tree(http: httpx.Client, repo: str, base_tree: str, files: dict[str, bytes]) -> str:
-    entries = []
-    for path, content in sorted(files.items()):
+def _tree(
+    http: httpx.Client,
+    repo: str,
+    base_tree: str,
+    files: dict[str, tuple[bytes, str]],
+    gone: list[str] | tuple[str, ...] = (),
+) -> str:
+    entries: list[dict[str, Any]] = []
+    for path, (content, mode) in sorted(files.items()):
         blob = _call(
             http,
             "POST",
             f"/repos/{repo}/git/blobs",
             json={"content": base64.b64encode(content).decode(), "encoding": "base64"},
         )
-        mode = "100755" if path.endswith(".sh") else "100644"
         entries.append({"path": path, "mode": mode, "type": "blob", "sha": blob["sha"]})
+    entries += [{"path": p, "mode": FILE, "type": "blob", "sha": None} for p in sorted(gone)]
     made = _call(
         http, "POST", f"/repos/{repo}/git/trees", json={"base_tree": base_tree, "tree": entries}
     )
     return made["sha"]
+
+
+def _update(
+    http: httpx.Client, repo: str, ref: str, head_sha: str, root: str, files: dict, title: str
+) -> None:
+    """One commit on the branch whose <root>/ holds exactly `files`; none if it already does."""
+    head = _call(http, "GET", f"/repos/{repo}/git/commits/{head_sha}")
+    listed = _call(
+        http, "GET", f"/repos/{repo}/git/trees/{head['tree']['sha']}", params={"recursive": "1"}
+    )
+    if listed.get("truncated"):
+        raise ToolError(f"github: the tree of {repo} is too large to list; cannot update")
+    gone = [
+        e["path"]
+        for e in listed["tree"]
+        if e["type"] == "blob" and e["path"].startswith(root + "/") and e["path"] not in files
+    ]
+    tree = _tree(http, repo, head["tree"]["sha"], files, gone)
+    if tree == head["tree"]["sha"]:
+        return  # a retry: the branch already holds these files
+    commit = _call(
+        http,
+        "POST",
+        f"/repos/{repo}/git/commits",
+        json={"message": title, "tree": tree, "parents": [head_sha]},
+    )
+    _call(http, "PATCH", f"/repos/{repo}/git/refs/heads/{ref}", json={"sha": commit["sha"]})
 
 
 def _open_pr(http: httpx.Client, repo: str, branch: str) -> dict[str, Any] | None:
@@ -140,8 +221,10 @@ def open_pr(
     title: str,
     body: str,
     input_paths: list[str],
+    update: bool = False,
 ) -> dict[str, Any]:
-    """The pull request's number, url and branch, made or found."""
+    """The pull request's number, url and branch, made or found. With `update`, an existing
+    branch with an open pull request gets one commit replacing <folder>/ with the inputs."""
     _repo(repo)
     if not branch or branch.startswith("-") or ".." in branch or branch == base:
         raise ToolError(f"github needs a new branch name, got {branch!r}")
@@ -152,6 +235,12 @@ def open_pr(
     ref = quote(branch, safe="/")
 
     existing = _call(http, "GET", f"/repos/{repo}/git/ref/heads/{ref}")
+    if existing and update:
+        pr = _open_pr(http, repo, branch)
+        if not pr:
+            raise ToolError(f"update needs an open pull request from {branch} on {repo}")
+        _update(http, repo, ref, existing["object"]["sha"], root, files, title)
+        return {"number": pr["number"], "url": pr["html_url"], "branch": branch}
     if existing:  # a retry, or someone else's branch
         if pr := _open_pr(http, repo, branch):
             return {"number": pr["number"], "url": pr["html_url"], "branch": branch}
@@ -267,7 +356,9 @@ def token_check_with(http: httpx.Client) -> dict[str, Any]:
 
 _OPEN_PR = (
     "Commit the stage's input files under params.folder on a new params.branch and open a pull"
-    " request into params.base; writes pr.md with its number, url and branch."
+    " request into params.base (a .zip input is unpacked there with its subfolders; update: true"
+    " adds a commit to the branch's open pull request instead); writes pr.md with its number, url"
+    " and branch."
 )
 
 
@@ -285,6 +376,7 @@ def open_pr_tool(
     title: str = "",
     body: str = "",
     vars: str = "",
+    update: bool = False,
 ) -> dict[str, Any]:
     del idempotency_key, assets_path
     paths = input_paths or ([input_path] if input_path else [])
@@ -292,7 +384,7 @@ def open_pr_tool(
     branch, folder, title, body = (fill(v, values) for v in (branch, folder, title, body))
     body += run_line(frontmatter)
     with _client() as http:
-        pr = open_pr(http, repo, base, branch, folder, title, body, paths)
+        pr = open_pr(http, repo, base, branch, folder, title, body, paths, update)
     write_output(output_path, pr, f"Pull request #{pr['number']} on {repo}: {title}")
     return {"output": output_path, **pr}
 

@@ -17,7 +17,7 @@ ref would clone the repository and drop the bundle):
 
 ```sh
 # on the box host
-git clone --depth 1 --branch chada2d_build-v1.0.0 https://github.com/Kriflow/packages.git /tmp/kp
+git clone --depth 1 --branch chada2d_build-v1.0.1 https://github.com/Kriflow/packages.git /tmp/kp
 /tmp/kp/chada2d_build/bundle.sh
 docker compose cp /tmp/kp/chada2d_build api:/data/sources/chada2d_build
 # then Install a package: /data/sources/chada2d_build (no ref), and enable it in the Chada world
@@ -90,6 +90,11 @@ install, and it waits for `min_free_gb` of free memory (a render peaks near 21 G
    `node_modules/` and `ENGINE.md`, and in `voice/` no audio but the final track), paths relative to the folder,
    for github's `open_pr` to unpack under `episodes/<slug>` on the PR branch.
 4. The draft, unless `draft: false`.
+
+Before anything runs, the render refuses (as fixable: the core sends it back to the builder once) a folder that
+lacks script.rpy, breakdown.md, SOURCE.md, episode.json, build.sh, shared.mjs, a beat or the voice files
+episode.json names: github's `open_pr` with `update: true` makes the PR's folder exactly episode.zip, so a
+missing file would be deleted there.
 
 ## The draft
 

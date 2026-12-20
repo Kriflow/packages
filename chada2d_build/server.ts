@@ -178,9 +178,19 @@ const image = (f: string) => ({ type: "image" as const, data: fs.readFileSync(f)
 /** A build_session argument as the core fills it: a string, or `$name` left as written when the stage set no such param. */
 export const given = (v: unknown) => (v === undefined || v === null || (typeof v === "string" && (v === "" || v.startsWith("$"))) ? undefined : v);
 
+/** What episode.zip must hold, since github's open_pr update makes the PR's folder exactly the zip. */
+export const KEPT = ["script.rpy", "breakdown.md", "SOURCE.md", "episode.json", "build.sh", "shared.mjs"];
+export function missing(project: string) {
+  const ep = readJson(path.join(project, "episode.json"));
+  return [...KEPT, ep.voice.track, ep.voice.lines, ep.voice.words, ...(ep.beats || []).map((b: any) => typeof b === "string" ? b : b.file)].filter(f => !fs.existsSync(path.resolve(project, f)));
+}
+
 export function startRender(a: { idempotency_key: string; output_path: string; project: string; assets_path?: string; frontmatter?: object; draft?: boolean | string; soundlib?: string; min_free_gb?: number | string }) {
   const project = folderOf(a.project), ask = engineAsk(project);
   if (ask) throw new Error(`needs an engine change (chada2d), so nothing was rendered: ${ask}`);
+  // fixable: the core hands it back to the builder once (Kriflow/kriflow#651)
+  const gone = missing(project);
+  if (gone.length) throw new Error(`fixable: the episode folder lacks ${gone.join(", ")}: copy them from the stage's inputs (the PR branch takes the folder whole, so a missing file would be deleted there)`);
   const output = a.output_path, job = path.join(path.dirname(output), `.${path.basename(output)}.job.json`), answer = { job_id: job, poll: POLL, progress: 0 };
   if (fs.existsSync(job)) { const st = readJson(job); if (st.key === a.idempotency_key && (st.status === "done" || (st.status === "running" && alive(st.pid)))) return { ...answer, message: "render already started" }; }
   fs.mkdirSync(path.dirname(output), { recursive: true });

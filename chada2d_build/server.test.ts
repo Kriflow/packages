@@ -35,10 +35,10 @@ else if (cmd === 'build') {
 function episode(name: string) {
   const dir = path.join(tmp, name, "build");
   fs.mkdirSync(path.join(dir, "voice"), { recursive: true }); fs.mkdirSync(path.join(dir, "beats"));
-  fs.writeFileSync(path.join(dir, "episode.json"), JSON.stringify({ title: "tabij", voice: { track: "voice/tabij-voice.wav", words: "voice/tabij-words.json", lines: "voice/tabij-lines.json" }, speed: [{ from: 0, to: 2.2, rate: 1.1 }], end: 2.2 }));
+  fs.writeFileSync(path.join(dir, "episode.json"), JSON.stringify({ title: "tabij", voice: { track: "voice/tabij-voice.wav", words: "voice/tabij-words.json", lines: "voice/tabij-lines.json" }, beats: ["beats/b1-tabij.mjs"], speed: [{ from: 0, to: 2.2, rate: 1.1 }], end: 2.2 }));
   fs.writeFileSync(path.join(dir, "voice/tabij-lines.json"), JSON.stringify([{ line: "W1", who: "W", text: "बाबा", start: 0.2, end: 1.3 }]));
   Bun.spawnSync(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "1", path.join(dir, "voice/tabij-voice.wav")]);
-  for (const f of ["voice/take-3.wav", "beats/b1-tabij.mjs", "script.rpy", "breakdown.md", "voice/tabij-words.json"]) fs.writeFileSync(path.join(dir, f), "x");
+  for (const f of ["voice/take-3.wav", "beats/b1-tabij.mjs", "script.rpy", "breakdown.md", "SOURCE.md", "build.sh", "shared.mjs", "voice/tabij-words.json"]) fs.writeFileSync(path.join(dir, f), "x");
   fs.mkdirSync(path.join(dir, "out")); fs.writeFileSync(path.join(dir, "out/old.mp4"), "x");
   const assets = path.join(tmp, name, "assets"); fs.mkdirSync(path.join(assets, "brand"), { recursive: true });
   Bun.spawnSync(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=orange:s=64x64", "-frames:v", "1", path.join(assets, "brand/badge.png")]);
@@ -63,7 +63,7 @@ test("a render builds, watermarks, zips the episode and drops the draft", async 
   expect(fs.existsSync(path.join(e.dir, "out/posted-phone-nowm.mp4"))).toBe(true);
   for (const f of ["posted-phone.mp4", "posted.mp4", "cuts.json", "sound-sheet.json", "licences.md", "episode.zip", "posted-phone.mp4.md"]) expect(fs.existsSync(path.join(out, f))).toBe(true);
   const listed = Bun.spawnSync(["python3", "-c", "import sys,zipfile;print('\\n'.join(sorted(zipfile.ZipFile(sys.argv[1]).namelist())))", path.join(out, "episode.zip")]).stdout.toString().trim().split("\n");
-  expect(listed).toEqual(["beats/b1-tabij.mjs", "breakdown.md", "episode.json", "script.rpy", "voice/tabij-lines.json", "voice/tabij-voice.wav", "voice/tabij-words.json"]);
+  expect(listed).toEqual(["SOURCE.md", "beats/b1-tabij.mjs", "breakdown.md", "build.sh", "episode.json", "script.rpy", "shared.mjs", "voice/tabij-lines.json", "voice/tabij-voice.wav", "voice/tabij-words.json"]);
   const drafts = path.join(e.assets, "chada_drafts"), [draft] = fs.readdirSync(drafts);
   expect(draft).toMatch(/^tabij-\d+-box$/);
   expect(fs.readdirSync(path.join(drafts, draft)).sort()).toEqual(["add.json", "doc.json", "video.mp4", "voice.m4a"]);
@@ -81,6 +81,12 @@ test("a failed build fails the job with its log; draft false sends nothing", asy
   try { const st = await finish(S.startRender({ idempotency_key: "s2", output_path: e.output, project: e.dir, assets_path: e.assets, draft: "false" }).job_id); expect(st.status).toBe("failed"); expect(st.error).toContain("chada2d build failed"); }
   finally { delete process.env.FAKE_FAIL; }
   expect(fs.existsSync(path.join(e.assets, "chada_drafts"))).toBe(false);
+});
+
+test("a folder missing a file the PR keeps is refused as fixable, naming it", () => {
+  const e = episode("gone");
+  fs.rmSync(path.join(e.dir, "SOURCE.md"));
+  expect(() => S.startRender({ idempotency_key: "s4", output_path: e.output, project: e.dir })).toThrow(/^fixable: the episode folder lacks SOURCE.md/);
 });
 
 test("ENGINE.md stops the render, naming the change", () => {

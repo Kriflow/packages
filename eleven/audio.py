@@ -2,8 +2,9 @@
 engine's Whisper (the speech package's engine, its `/v1/align` with `forced`).
 
 Vendored from voice-eleven (Kriflow/shortcraft-voice-eleven, src/voice_eleven/audio.py), whose
-numbers were checked against hand cuts and a known-timing fixture; keep the two in step. Left
-out: its read-back transcription, CER and ending pitch, which only its Work Order measured.
+numbers were checked against hand cuts and a known-timing fixture; keep the two in step. Its
+read-back (Whisper's transcript and CER) asks the engine to transcribe; its ending pitch is left
+out.
 Whisper (MIT) replaces MMS-1b-all, which is non-commercial; since eleven 1.1.0 it runs in the
 engine, shared with the speech package, not in this package."""
 
@@ -130,6 +131,25 @@ def norm(s):
     return re.sub(r"\s+", "", re.sub(PUNCT, "", unicodedata.normalize("NFC", s)))
 
 
+def cer(ref, hyp):
+    """Character error rate after dropping spaces and punctuation."""
+    r, h = norm(ref), norm(hyp)
+    d = list(range(len(h) + 1))
+    for i, a in enumerate(r, 1):
+        prev, d[0] = d[0], i
+        for j, b in enumerate(h, 1):
+            prev, d[j] = d[j], min(d[j] + 1, d[j - 1] + 1, prev + (a != b))
+    return round(d[len(h)] / max(1, len(r)), 3)
+
+
+def beeps(n, sr=SR):
+    """n short beeps then a pause: a line-up's label for its nth clip."""
+    t = np.arange(int(0.12 * sr)) / sr
+    beep = (0.3 * np.sin(2 * np.pi * 880 * t)).astype(np.float32)
+    gap = np.zeros(int(0.12 * sr), np.float32)
+    return np.concatenate([*[np.concatenate([beep, gap]) for _ in range(n)], gap, gap])
+
+
 def plain(rows):
     """words.json rows: line, who, word, start, end."""
     return [{k: r[k] for k in ("line", "who", "word", "start", "end")} for r in rows]
@@ -175,6 +195,28 @@ def align(y16, words, lang, endpoint):
             f"the aligner at {endpoint} cannot force-align (an engine before speech 1.5.0?)"
         )
     return [(t["start_time"], t["end_time"], float(t["probability"])) for t in stamps]
+
+
+def transcribe(y16, lang, endpoint):
+    """What the engine's Whisper hears in a 16 kHz clip (transcription, not alignment), in
+    `lang` or `auto`."""
+    import soundfile as sf
+
+    buf = io.BytesIO()
+    sf.write(buf, y16.astype(np.float32), 16000, format="WAV", subtype="PCM_16")
+    body, kind = _form({"text": "", "language": lang}, buf.getvalue())
+    url = f"{endpoint.rstrip('/')}/v1/align"
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": kind}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            heard = json.loads(r.read()).get("heard")
+    except urllib.error.HTTPError as e:
+        raise AlignError(f"the aligner at {endpoint} answered {e.code}: {e.read()[:300]!r}") from e
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise AlignError(f"the aligner at {endpoint} cannot be reached: {e}") from e
+    if heard is None:
+        raise AlignError(f"the aligner at {endpoint} cannot transcribe (before speech 1.6.0?)")
+    return " ".join(w["word"].strip() for w in heard).strip()
 
 
 def align_lines(track, lines, lang, endpoint, respelled=None, snap=True, pad=0.15):

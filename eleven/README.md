@@ -35,6 +35,11 @@ With neither, it refuses, as before. The remaining-characters check applies eith
 Every paid call is a line in `credits.log` beside the stage's output: time, path,
 billed characters, characters sent.
 
+A design is one call per designed voice for its three previews, quoted at the length of its
+text: all its lines with their tags and respellings, joined by ` ... ` and repeated to at least
+100 characters (Chada voices ran 136 to 396 characters a voice). The line-ups and the pick spend
+nothing.
+
 ## Setup
 
 **ElevenLabs API key** (`api_key`, reaching the connector as `ELEVENLABS_API_KEY`), a
@@ -67,6 +72,26 @@ Connectors page shows whether it answers `/health`.
   A script's cast names one as `{"saved": "narrator"}` (the short name or its `name`), or gives
   `{"voice_id": "..."}` directly. Voices are never created, changed or deleted on the account
   here. Each world has its own file, so two worlds can map `narrator` to different voices.
+- **Pinned designed voices.** An entry with `description`, `seed` and `preview` instead of a
+  `voice_id` is a designed voice picked once (as the Mac keeps `voices/<slug>/voice.json`), on no
+  account slot. A cast naming it (`{"saved": "don"}`) speaks it as a designed voice: the design
+  step designs it again with the new lines (same seed, same voice; it is paid and quoted like
+  any design) and the pinned `preview` is cut. `eleven_pick` pins what a gate picked.
+- **Filling a world's file.** `sync_voices.py` merges voices.json files and folders of pinned
+  voices (`<slug>/voice.json`, its one cast member with a `preview`; a line-up with no pick is
+  left out) left to right, a later source winning on the same short name. On the Chada box,
+  keeping what the box has, adding the Mac's saved voices (DL among them) and
+  `nepali-katha/voices/` (don):
+
+  ```sh
+  W=/data/worlds/world_01M9C1K456M8KZDHRDEVVG08MX/assets/eleven_voices/voices.json
+  ssh desktop-ts "docker exec swarmify-api-1 cat $W" > /tmp/box-voices.json &&
+  python3 eleven/sync_voices.py /tmp/box-voices.json ~/Documents/Projects/CONTENT/tts/sixfeet/el/voices.json \
+    ~/Documents/Projects/CONTENT/nepali-katha/voices > /tmp/voices.json &&
+  ssh desktop-ts "docker exec -i swarmify-api-1 sh -c 'cat > $W'" < /tmp/voices.json
+  ```
+
+  (or upload the merged file on the world's Assets page, ElevenLabs voices, which replaces it).
 
 ## The script
 
@@ -104,6 +129,8 @@ output JSON (`output`) and its files beside it.
 | `eleven_credits` | The account: characters used, limit, remaining. | no |
 | `eleven_design` | Three previews per designed voice (`who` narrows): `design/<who>_<n>.mp3`; the output (design.json) lists them with the seed and text. | yes, with `confirm` or within `max_chars` |
 | `eleven_takes` | One take of each saved voice's line (`lines` narrows; `take` numbers them): `takes/<line>_t<n>.mp3` and `.json` (the text spoken, the API's character alignment); the output is takes.json. | yes, with `confirm` or within `max_chars` |
+| `eleven_lineup` | Inputs: the script, then design.json and any takes files (takes.json, takes2.json: a second `eleven_takes` stage with `take: 2` and its own output name). Each designed voice's three previews, cut to one time through its lines, and every line's takes (trimmed to their sound) read back by the Aligner's Whisper (`language`, else the script's; `auto` lets it detect) and joined into `lineup/<who>.mp3` and `lineup/takes.mp3`, a beep per number before each clip (one beep, 1; two, 2; three, 3). The output, line-up.md, lists each clip with where it starts, what Whisper heard and its CER against the line (coarse: Whisper misspells Nepali), and how to write the pick. `who`, `lines` narrow it; `align: false` skips the read-back. | no |
+| `eleven_pick` | Inputs: the script, design.json, the takes files and the gate's `decision.md`, whose note names the picks: `J: 2, W: 1` (a preview per designed voice), `N3: 2` (a take per line). `params.pick` adds to the note. The output (voice.json) is the script with each designed voice's `preview` and each picked line's `take` set, so the assemble stage reads it; a designed voice the note leaves out keeps the cast's `preview`, else the stage fails naming it. Each picked designed voice is pinned in the world's `eleven_voices/voices.json` under the cast's `slug` (else its short name), with its description, seed, preview and generated id; a name already held by another voice gets `<who>-<script name>` instead. `save: false` skips the pin. | no |
 | `eleven_assemble` | Inputs: the script, then takes.json and design.json. Cuts each designed voice's picked preview into its lines at measured silences (`params.pick`, as `{"T": 2}`, else the cast's `preview`), lays every take in order after its gap (trimmed to its speech, 30 ms before and 80 ms after, 10 ms fades), and times the words: `<name>-voice.wav` (48 kHz mono), `<name>-lines.json`, `<name>-words.json` and the output, timings.json. `align: false` skips the word timing. | no |
 | `eleven_align` | Inputs: any voice track and its lines.json (`[{line, who, text, start, end}]`); `language`. Writes timings.json and words.json beside it. | no |
 | `check_setup` | The Setup test. | no |
@@ -139,7 +166,7 @@ and timings.json with cut points but no words.
   input: voice.json
   output: quote.json
 - gate: spend
-  ask: Spend the quoted ElevenLabs characters (quote.json)?
+  ask: Spend the quoted ElevenLabs characters (quote.json), design previews included?
   kind: confirm
 - connector: design
   calls: eleven
@@ -151,22 +178,35 @@ and timings.json with cut points but no words.
   input: voice.json
   output: takes.json
   params: {tool: eleven_takes, confirm: true}
-- gate: preview
-  ask: Listen to design/<who>_1..3.mp3 and pick one per voice (set the assemble stage's params.pick).
+- connector: lineup
+  calls: eleven
+  inputs: [voice.json, design.json, takes.json]
+  output: line-up.md
+  params: {tool: eleven_lineup}
+- gate: voices
+  ask: Listen to the line-ups (line-up.md) and write the picks in the note, as "T: 2, N1: 2".
   kind: approve
+- connector: pick
+  calls: eleven
+  inputs: [voice.json, design.json, takes.json, decision.md]
+  output: voice.json
+  params: {tool: eleven_pick}
 - connector: voice
   calls: eleven
   inputs: [voice.json, takes.json, design.json]
   output: timings.json
-  params: {tool: eleven_assemble, pick: {T: 2}}
+  params: {tool: eleven_assemble}
 - connector: video
   calls: remotion_build
   inputs: [voice.json, timings.json]
 ```
 
-The pick reaches the assemble stage as its `params.pick`: change it with a Stage Edit while the
-run waits at the preview gate, or set `preview` in the cast. A cast with only saved voices skips
-the design stage and the preview gate; one with only designed voices skips the takes stage.
+A stage's input is the newest file of that name the run has: `decision.md` is the latest gate's
+answer (put the pick stage right after its gate), and after the pick stage `voice.json` is the
+picked script. A second take for some lines is another `eleven_takes` stage after the spend gate
+with `take: 2`, `lines` and `output: takes2.json`, listed in the line-up's and the pick's inputs.
+A cast with only saved voices skips the design stage; one with only designed voices skips the
+takes stage.
 
 ## Tests
 

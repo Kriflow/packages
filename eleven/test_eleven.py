@@ -276,7 +276,7 @@ def test_design_makes_three_previews_per_designed_voice(api, world) -> None:
     )
     cast = json.loads(out.read_text())["cast"]
     assert [Path(p).name for p in cast["T"]["previews"]] == ["T_1.mp3", "T_2.mp3", "T_3.mp3"]
-    assert cast["T"]["reps"] == 2 and '"T": 2' in r["message"]
+    assert cast["T"]["reps"] == 2 and '"T: 2"' in r["message"]
 
 
 def test_the_key_never_appears_in_an_error_or_a_file(api, world, monkeypatch) -> None:
@@ -409,6 +409,9 @@ def test_assemble_says_which_line_has_no_take(server, world) -> None:
 # ---- word timing: a fake aligner, and opt-in the speech engine's real Whisper ----
 
 
+HEARD = "Push the liver. Please anyone push it now"  # one letter wrong of 33
+
+
 class Aligner(http.server.BaseHTTPRequestHandler):
     """A speech engine's /v1/align with `forced`: every word a second long, probability 0.9.
     `state` records each form it was sent."""
@@ -423,12 +426,18 @@ class Aligner(http.server.BaseHTTPRequestHandler):
             name = head.split(b'name="')[1].split(b'"')[0].decode()
             form[name] = value if name == "file" else value.decode()
         self.state["seen"].append(form)
+        if not form["text"]:  # transcription (speech 1.6.0): only what was heard
+            heard = [{"word": w, "start_time": 0, "end_time": 1} for w in HEARD.split()]
+            return self._json({"timestamps": [], "heard": heard, "language": form["language"]})
         words = form["text"].split()
         stamps = [
             {"word": w, "start_time": i, "end_time": i + 1.0, "probability": 0.9}
             for i, w in enumerate(words)
         ]
-        data = json.dumps({"timestamps": stamps, "heard": None}).encode()
+        self._json({"timestamps": stamps, "heard": None})
+
+    def _json(self, answer: dict) -> None:
+        data = json.dumps(answer).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -481,6 +490,214 @@ def test_no_aligner_fails_only_when_words_are_timed(server, tmp_path) -> None:
 def test_an_unreachable_aligner_is_named(server, tmp_path) -> None:
     err, r = align_tool(server, tmp_path, "http://127.0.0.1:9")
     assert err and "the aligner at http://127.0.0.1:9 cannot be reached" in r
+
+
+# ---- line-ups and picks: previews and takes read back, then a gate's note picks ----
+
+
+def made_previews_and_two_takes(world: dict[str, str]) -> dict[str, str]:
+    """design.json, takes.json (take 1) and takes2.json (take 2) as three paid stages leave
+    them, each in its own stage folder."""
+    kw = {"input_path": world["input_path"], "assets_path": world["assets_path"], "confirm": True}
+    root = Path(world["out"]).parent.parent
+    files = {
+        "design": str(root / "design" / "design.json"),
+        "takes": str(root / "takes" / "takes.json"),
+        "takes2": str(root / "takes2" / "takes2.json"),
+    }
+    el.eleven_design(idempotency_key="d", output_path=files["design"], **kw)
+    el.eleven_takes(idempotency_key="t", output_path=files["takes"], **kw)
+    el.eleven_takes(idempotency_key="t2", output_path=files["takes2"], take=2, lines=["N1"], **kw)
+    return files
+
+
+def test_a_lineup_reads_back_each_preview_and_take(server, api, aligner, world) -> None:
+    made = made_previews_and_two_takes(world)
+    out = Path(world["out"]) / "line-up.md"
+    env = {"PATH": os.environ["PATH"], el.ALIGN_ENV: aligner["url"]}
+    inputs = [world["input_path"], made["design"], made["takes"], made["takes2"]]
+    err, r = tool(server, env, "eleven_lineup", output_path=str(out), input_paths=inputs)
+    assert not err, r
+    assert sorted((out.parent / "lineup").iterdir()) == [
+        out.parent / "lineup" / "T.mp3",
+        out.parent / "lineup" / "takes.mp3",
+    ]
+    assert (out.parent / "lineup" / "T.mp3").read_bytes()[:2] == b"\xff\xfb"  # an MP3 frame
+    md = out.read_text()
+    said = "Push the lever! Please, anyone, push it now."
+    assert f"Says: {said}" in md and "seed 31" in md
+    # each preview cut to one time through its lines, read back, its CER against the lines
+    rows = [r for r in md.splitlines() if r.startswith("| ")]
+    cer = 0.03
+    assert [r.split(" | ")[0] for r in rows[1:4]] == ["| 1", "| 2", "| 3"]
+    assert all(f"| {HEARD} | {cer} |" in r and "uncut" not in r for r in rows[1:4])
+    takes = [r.split(" | ")[:3] for r in rows if r.startswith(("| N1", "| N2"))]
+    assert takes == [["| N1", "N", "1"], ["| N1", "N", "2"], ["| N2", "N", "1"]]
+    assert "`T: 1, N1: 2`" in md
+    forms = aligner["seen"]
+    assert len(forms) == 6 and all(f["text"] == "" and f["language"] == "en" for f in forms)
+    assert paid(api["seen"]) and len(paid(api["seen"])) == 4  # the line-up spent nothing more
+    err, r = tool(
+        server,
+        {"PATH": os.environ["PATH"]},
+        "eleven_lineup",
+        output_path=str(out),
+        input_paths=inputs,
+    )
+    assert err and "no aligner" in r and "align: false" in r
+    err, r = tool(
+        server,
+        {"PATH": os.environ["PATH"]},
+        "eleven_lineup",
+        output_path=str(out),
+        input_paths=inputs,
+        align=False,
+        language="auto",
+    )
+    assert not err and "| 1 | " in out.read_text() and "| - | - |" in out.read_text()
+    assert el._cell(0.0) == "0.0"  # a perfect read-back is a CER, not an empty cell
+
+
+def decision(folder: Path, note: str) -> str:
+    """A gate's decision.md as the core writes it, its frontmatter numbers included."""
+    folder.mkdir(parents=True, exist_ok=True)
+    f = folder / "decision.md"
+    f.write_text(
+        f'---\ntype: "decision"\nstage_index: 3\nkind: "approve"\n---\n'
+        f"# Decision at voices\n\nApproved.\n\nNote: {note}\n"
+    )
+    return str(f)
+
+
+def test_the_gates_note_picks_previews_and_takes_and_pins_the_voice(server, api, world) -> None:
+    made = made_previews_and_two_takes(world)
+    root = Path(world["out"]).parent.parent
+    note = decision(root / "gate", "t: 3, N1: 2. Lovely.")
+    out = root / "pick" / "voice.json"
+    inputs = [made["design"], made["takes"], made["takes2"], note]
+    r = el.eleven_pick(
+        output_path=str(out),
+        input_path=world["input_path"],
+        input_paths=inputs,
+        assets_path=world["assets_path"],
+    )
+    assert r["picks"] == {"T": 3, "N1": 2} and r["pinned"] == ["T"]
+    picked = json.loads(out.read_text())
+    assert picked["cast"]["T"]["preview"] == 3 and picked["cast"]["N"] == {"saved": "narrator"}
+    assert [ln.get("take") for ln in picked["lines"]] == [
+        str(Path(made["takes2"]).parent / "takes" / "N1_t2.mp3"),
+        None,
+        None,
+        None,
+    ]
+    voices = json.loads((Path(world["assets_path"]) / el.VOICES / "voices.json").read_text())
+    assert voices["narrator"]["voice_id"] == "vid-narrator"  # kept
+    t = voices["T"]
+    assert (t["seed"], t["preview"], t["generated_voice_id"]) == (31, 3, "g2")
+    assert t["description"] == SCRIPT["cast"]["T"]["description"]
+    assert t["from"].startswith("toaster design T_3 (eleven_ttv_v4, seed 31)")
+    # a later script names the pinned voice like a saved one: it is designed again, same seed
+    later = root / "later.json"
+    later.write_text(
+        json.dumps({**SCRIPT, "cast": {"N": {"saved": "narrator"}, "T": {"saved": "T"}}})
+    )
+    q = el.eleven(
+        output_path=str(Path(world["out"]) / "q.json"),
+        input_path=str(later),
+        assets_path=world["assets_path"],
+    )
+    assert set(q["design"]) == {"T"}
+    assert el.Script(str(later), world["assets_path"]).cast["T"]["preview"] == 3
+    # the picked script assembles with the picked preview and take
+    env = {"PATH": os.environ["PATH"]}
+    err, a = tool(
+        server,
+        env,
+        "eleven_assemble",
+        output_path=str(root / "voice" / "timings.json"),
+        input_paths=[str(out), made["takes"], made["design"]],
+        assets_path=world["assets_path"],
+        align=False,
+    )
+    assert not err, a
+    lines = json.loads((root / "voice" / "toaster-lines.json").read_text())
+    assert lines[0]["take"].endswith("N1_t2.mp3") and lines[1]["take"].endswith("T1_p3.wav")
+    assert len(paid(api["seen"])) == 4
+
+
+def test_a_pick_says_what_is_missing_or_wrong(api, world) -> None:
+    made = made_previews_and_two_takes(world)
+    root = Path(world["out"]).parent.parent
+    out = str(root / "pick" / "voice.json")
+    kw = {
+        "output_path": out,
+        "input_path": world["input_path"],
+        "assets_path": world["assets_path"],
+    }
+    note = decision(root / "gate", "Approved, all good.")
+    with pytest.raises(ToolError, match="no preview picked for T.*`T: 2`"):
+        el.eleven_pick(input_paths=[made["design"], note], **kw)
+    with pytest.raises(ToolError, match="preview 4 is not one of 1 to 3"):
+        el.eleven_pick(input_paths=[made["design"], note], pick={"T": 4}, **kw)
+    with pytest.raises(ToolError, match="line N2 has no take 2"):
+        el.eleven_pick(
+            input_paths=[made["design"], made["takes"], note], pick={"T": 1, "N2": 2}, **kw
+        )
+    with pytest.raises(ToolError, match="neither a designed voice"):
+        el.eleven_pick(input_paths=[made["design"], note], pick={"T": 1, "X9": 1}, **kw)
+    assert not (Path(world["assets_path"]) / el.VOICES / "voices.json").read_text().count("seed")
+
+
+def test_a_pin_never_replaces_another_voice(api, world) -> None:
+    made = made_previews_and_two_takes(world)
+    root = Path(world["out"]).parent.parent
+    f = Path(world["assets_path"]) / el.VOICES / "voices.json"
+    f.write_text(json.dumps({"T": {"name": "Toby", "voice_id": "vid-toby"}}))
+    r = el.eleven_pick(
+        output_path=str(root / "pick" / "voice.json"),
+        input_path=world["input_path"],
+        input_paths=[made["design"], decision(root / "gate", "T: 1")],
+        assets_path=world["assets_path"],
+    )
+    assert r["pinned"] == ["T-toaster"]
+    voices = json.loads(f.read_text())
+    assert voices["T"]["voice_id"] == "vid-toby" and voices["T-toaster"]["preview"] == 1
+
+
+def test_sync_voices_merges_saved_and_pinned_voices(tmp_path: Path) -> None:
+    import sync_voices
+
+    box = tmp_path / "box.json"
+    box.write_text(json.dumps({"N": {"name": "Narrator", "voice_id": "n-old"}, "_note": "x"}))
+    mac = tmp_path / "mac.json"
+    mac.write_text(
+        json.dumps({"N": {"name": "Narrator", "voice_id": "n"}, "DL": {"voice_id": "dl"}})
+    )
+    pinned = {"DON": {"description": "a don", "seed": 73, "preview": 2}}
+    (tmp_path / "voices" / "don").mkdir(parents=True)
+    (tmp_path / "voices" / "don" / "voice.json").write_text(json.dumps({"cast": pinned}))
+    (tmp_path / "voices" / "don-lineup").mkdir()  # three candidates, none picked
+    lineup = {
+        "cast": {"D1": {"description": "x", "seed": 1}, "D2": {"description": "y", "seed": 2}}
+    }
+    (tmp_path / "voices" / "don-lineup" / "voice.json").write_text(json.dumps(lineup))
+    got = sync_voices.merged([str(box), str(mac), str(tmp_path / "voices")])
+    assert list(got) == ["N", "_note", "DL", "don"] and got["N"]["voice_id"] == "n"
+    assert got["don"] == {
+        "name": "DON",
+        "description": "a don",
+        "seed": 73,
+        "preview": 2,
+        "from": "voices/don/voice.json",
+    }
+    (tmp_path / "assets" / el.VOICES).mkdir(parents=True)
+    (tmp_path / "assets" / el.VOICES / "voices.json").write_text(json.dumps(got))
+    script = tmp_path / "v.json"
+    script.write_text(
+        json.dumps({"cast": {"D": {"saved": "don"}, "L": {"saved": "DL"}}, "lines": []})
+    )
+    s = el.Script(str(script), str(tmp_path / "assets"))
+    assert s.designed() == ["D"] and s.cast["D"]["seed"] == 73 and s.voice_id("L") == "dl"
 
 
 ENGINE = os.environ.get("ELEVEN_TEST_ALIGN", "")

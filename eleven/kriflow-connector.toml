@@ -1,7 +1,7 @@
 # The eleven connector (README.md beside this file): ElevenLabs voices for a cast's lines, one
 # voice track and its word timings. Off until a world enables it.
 name = "eleven"
-version = "1.2.0"
+version = "1.3.0"
 contract = 3
 label = "ElevenLabs voices"
 about = "Voices a cast's lines with ElevenLabs (designed voices and a world's saved ones), quoting the characters before any spend, then lays one voice track and times its words with a speech engine's Whisper."
@@ -9,7 +9,7 @@ kind = "stage"
 stage_types = ["connector"]
 enable_by_default = false
 
-planner_notes = """The script is a voice.json (README, The script): name, language, cast {who: {saved} or {voice_id} or {description, seed, preview}}, lines [{line, who, text, tag, gap}], tail. Only eleven_design and eleven_takes spend money, and only with params.confirm: true: put the `eleven` quote stage (the default tool) and a gate before them. A stage with params.max_chars N instead spends on its own when its quote is N characters or fewer, and refuses above N (then it needs confirm behind a gate). Order: eleven (quote) -> gate -> eleven_design and/or eleven_takes (confirm) -> gate to pick each designed voice's preview -> eleven_assemble (inputs: the script, takes.json, design.json; params.pick {who: preview}) -> timings.json in the speech package's shape, with <name>-voice.wav, -lines.json and -words.json beside it. eleven_align times any voice track and its lines.json."""
+planner_notes = """The script is a voice.json (README, The script): name, language, cast {who: {saved} or {voice_id} or {description, seed, preview}}, lines [{line, who, text, tag, gap}], tail. Only eleven_design and eleven_takes spend money, and only with params.confirm: true: put the `eleven` quote stage (the default tool) and a gate before them. A stage with params.max_chars N instead spends on its own when its quote is N characters or fewer, and refuses above N (then it needs confirm behind a gate). Order: eleven (quote) -> gate -> eleven_design and/or eleven_takes (confirm) -> gate to pick each designed voice's preview -> eleven_lineup (inputs: the script, design.json, takes.json, takes2.json...; free) writes line-up.md and lineup/<who>.mp3 and lineup/takes.mp3 to pick by ear -> a gate whose note names the picks, as "J: 2, W: 1, N3: 2" -> eleven_pick (inputs: the script, design.json, the takes files, decision.md; output voice.json, the script with the picks, and the picked designed voices pinned in the world's eleven_voices) -> eleven_assemble (inputs: the picked voice.json, takes.json, design.json) -> timings.json in the speech package's shape, with <name>-voice.wav, -lines.json and -words.json beside it. eleven_align times any voice track and its lines.json."""
 
 runtime = "uv"
 install = ["uv", "sync", "--frozen", "--no-dev"]
@@ -38,34 +38,42 @@ description = "eleven (the quote): which paid step to quote"
 [params.properties.lines]
 type = "array"
 items = { type = "string" }
-description = "eleven and eleven_takes: only these line ids"
+description = "eleven, eleven_takes and eleven_lineup: only these line ids"
 [params.properties.who]
 type = "array"
 items = { type = "string" }
-description = "eleven and eleven_design: only these designed voices of the cast"
+description = "eleven, eleven_design and eleven_lineup: only these designed voices of the cast"
 [params.properties.take]
 type = "integer"
 minimum = 1
 description = "eleven_takes: the take number in the file names, 2 for a second take"
 [params.properties.pick]
 type = "object"
-additionalProperties = { type = "integer", minimum = 1, maximum = 3 }
-description = "eleven_assemble: the preview picked per designed voice, as {\"S\": 2}; else the cast's preview"
+additionalProperties = { type = "integer", minimum = 1 }
+description = "eleven_assemble: the preview picked per designed voice, as {\"S\": 2}; else the cast's preview. eleven_pick: also a take per line, as {\"N3\": 2}, over what the gate's note says"
+[params.properties.save]
+type = "boolean"
+default = true
+description = "eleven_pick: pin each picked designed voice in the world's eleven_voices/voices.json; false only writes the picked script"
 [params.properties.align]
 type = "boolean"
 default = true
-description = "eleven_assemble: time the words with the Aligner's Whisper; false leaves them out"
+description = "eleven_assemble: time the words with the Aligner's Whisper; false leaves them out. eleven_lineup: read each clip back; false leaves it out"
 [params.properties.snap]
 type = "boolean"
 default = true
 description = "eleven_assemble and eleven_align: snap word starts to measured onsets"
 [params.properties.language]
 type = "string"
-description = "eleven_align: Whisper's language, as ne"
+description = "eleven_align: Whisper's language, as ne. eleven_lineup: the read-back's, auto to let Whisper detect it; else the script's"
 
 [[outputs]]
-description = "a JSON: the quote, the credits, design.json, takes.json or timings.json, as the tool says"
+description = "a JSON: the quote, the credits, design.json, takes.json, the picked voice.json or timings.json, as the tool says"
 media_type = "application/json"
+
+[[outputs]]
+description = "eleven_lineup: line-up.md, with the line-ups in lineup/ beside it"
+media_type = "text/markdown"
 
 [setup]
 test = "check_setup"

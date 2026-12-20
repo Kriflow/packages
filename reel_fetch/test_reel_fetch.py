@@ -1,0 +1,193 @@
+"""reel_fetch with a fake downloader and a fake transcriber, so nothing reaches the network or
+loads a model: the output's frontmatter and sections, the frames ffmpeg cuts (a red second then a
+blue one: the 0.5 s grid plus the cut), the cookies reaching yt-dlp only when set, and a refused
+download's reason in plain words. The real download and Whisper are the README's smoke run."""
+
+import shutil
+import subprocess
+import sys
+import types
+from pathlib import Path
+from typing import Any
+
+import pytest
+import reel_fetch as rf
+from mcp.server.mcpserver.exceptions import ToolError
+
+from kriflow_connectors.packages import read_manifest
+
+HERE = Path(__file__).parent
+INFO = {
+    "extractor_key": "Youtube",
+    "id": "abc123",
+    "title": 'A "quoted": title',
+    "uploader": "Someone",
+    "duration": 2.2,
+    "view_count": 1200,
+    "like_count": None,  # not given: left out
+}
+needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg is not on PATH")
+
+
+def fake_download(url: str, folder: Path, cookies: str | None) -> tuple[dict[str, Any], Path]:
+    video = folder / "video.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x568:d=1.2:r=20",
+         "-f", "lavfi", "-i", "color=blue:s=320x568:d=1:r=20",
+         "-filter_complex", "[0][1]concat=n=2:v=1", "-pix_fmt", "yuv420p", str(video)],
+        check=True,
+    )  # fmt: skip
+    return INFO, video
+
+
+def fake_transcribe(video: Path) -> tuple[str, list[tuple[float, float, str]]]:
+    assert video.is_file()
+    return "ne", [(0.0, 1.25, "नमस्ते"), (61.5, 63.0, "second line")]
+
+
+@needs_ffmpeg
+def test_the_output_frontmatter_transcript_and_frames(tmp_path: Path) -> None:
+    out = tmp_path / "reel.md"
+    answer = rf.fetch_reel(
+        "https://youtu.be/abc123", str(out), None, fake_download, fake_transcribe
+    )
+    assert answer["frames"] == 6 and answer["lines"] == 2 and answer["language"] == "ne"
+    text = out.read_text()
+    head, body = text.split("\n---\n", 1)
+    assert head.splitlines() == [
+        "---",
+        'url: "https://youtu.be/abc123"',
+        'platform: "youtube"',
+        'video_id: "abc123"',
+        'title: "A \\"quoted\\": title"',
+        'uploader: "Someone"',
+        "duration: 2.2",
+        "view_count: 1200",
+        'language: "ne"',
+    ]
+    assert "## Transcript\n\n- [00:00.0 - 00:01.2] नमस्ते\n- [01:01.5 - 01:03.0] second line" in body
+    frames = [ln for ln in body.splitlines() if ln.startswith("- frames/")]
+    assert frames == [
+        "- frames/001.jpg at 0.00s",
+        "- frames/002.jpg at 0.50s",
+        "- frames/003.jpg at 1.00s",
+        "- frames/004.jpg at 1.20s",  # the cut to blue
+        "- frames/005.jpg at 1.50s",
+        "- frames/006.jpg at 2.00s",
+    ]
+    assert sorted(p.name for p in (tmp_path / "frames").iterdir())[-1] == "006.jpg"
+    assert (tmp_path / "frames.png").read_bytes()[:4] == b"\x89PNG"
+
+
+@needs_ffmpeg
+def test_no_speech_says_so(tmp_path: Path) -> None:
+    out = tmp_path / "reel.md"
+    rf.fetch_reel("https://x", str(out), None, fake_download, lambda v: ("", []))
+    assert "## Transcript\n\n(no speech)\n" in out.read_text()
+
+
+class FakeYDL:
+    """yt_dlp.YoutubeDL: records its options, then answers or raises as told."""
+
+    seen: list[dict[str, Any]] = []
+    error: str | None = None
+
+    def __init__(self, options: dict[str, Any]) -> None:
+        jar = options.get("cookiefile")
+        FakeYDL.seen.append({**options, "jar": Path(jar).read_text() if jar else None})
+
+    def __enter__(self) -> "FakeYDL":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass
+
+    def extract_info(self, url: str, download: bool) -> dict[str, Any]:
+        if FakeYDL.error:
+            raise DownloadError(FakeYDL.error)
+        return {**INFO, "requested_downloads": [{"filepath": "/x/video.mp4"}]}
+
+
+class DownloadError(Exception):
+    pass
+
+
+@pytest.fixture
+def ydl(monkeypatch: pytest.MonkeyPatch) -> type[FakeYDL]:
+    FakeYDL.seen, FakeYDL.error = [], None
+    module = types.ModuleType("yt_dlp")
+    module.YoutubeDL = FakeYDL  # type: ignore[attr-defined]
+    module.utils = types.SimpleNamespace(DownloadError=DownloadError)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "yt_dlp", module)
+    return FakeYDL
+
+
+def test_cookies_reach_yt_dlp_only_when_set(ydl, tmp_path: Path) -> None:
+    rf.download("https://www.instagram.com/reel/x/", tmp_path, None)
+    jar = "# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tabc\n"
+    rf.download("https://www.instagram.com/reel/x/", tmp_path, jar)
+    assert "cookiefile" not in ydl.seen[0]
+    assert ydl.seen[1]["jar"] == jar
+
+
+def test_the_tool_reads_the_setup_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
+    got = []
+    monkeypatch.setattr(rf, "fetch_reel", lambda url, out, cookies: got.append(cookies) or {})
+    monkeypatch.delenv(rf.COOKIES_ENV, raising=False)
+    rf.reel_fetch(url="https://x", output_path="/o/reel.md", output="reel.md")
+    monkeypatch.setenv(rf.COOKIES_ENV, "  ")
+    rf.reel_fetch(url="https://x", output_path="/o/reel.md")
+    monkeypatch.setenv(rf.COOKIES_ENV, "jar")
+    rf.reel_fetch(url="https://x", output_path="/o/reel.md")
+    assert got == [None, None, "jar"]
+
+
+def test_the_url_comes_from_the_input_files_frontmatter(monkeypatch, tmp_path: Path) -> None:
+    got = []
+    monkeypatch.setattr(rf, "fetch_reel", lambda url, out, cookies: got.append(url) or {})
+    link = tmp_path / "link.md"
+    link.write_text('---\nstatus: picked\nurl: "https://www.instagram.com/reel/x/"\n---\n\nnote\n')
+    rf.reel_fetch(input="link.md", input_path=str(link), output_path="/o/reel.md")
+    rf.reel_fetch(input_paths=[str(link)], output_path="/o/reel.md")
+    rf.reel_fetch(url="https://youtu.be/y", input_path=str(link), output_path="/o/reel.md")
+    link.write_text("no frontmatter\nurl: https://not-this\n")
+    rf.reel_fetch(input_path=str(link), output_path="/o/reel.md")
+    assert got == ["https://www.instagram.com/reel/x/"] * 2 + ["https://youtu.be/y", ""]
+
+
+@pytest.mark.parametrize(
+    ("site_said", "plain"),
+    [
+        (
+            "ERROR: [instagram] x: Requested content is not available, rate-limit reached or"
+            " login required. Use --cookies",
+            "the site needs a login",
+        ),
+        ("ERROR: [youtube] x: Sign in to confirm you're not a bot.", "the site needs a login"),
+        ("ERROR: [youtube] x: Private video. Sign in if you've been granted access", "private"),
+        ("ERROR: [youtube] x: Video unavailable. This video has been removed", "removed"),
+        ("ERROR: Unsupported URL: https://example.com/v", "unsupported URL"),
+        ("ERROR: something new", "Could not download the video: something new"),
+    ],
+)
+def test_a_refused_download_says_why(ydl, tmp_path: Path, site_said: str, plain: str) -> None:
+    ydl.error = site_said
+    with pytest.raises(ToolError) as e:
+        rf.download("https://x", tmp_path, None)
+    message = str(e.value)
+    assert message.startswith("Could not download the video: ") and plain in message
+    assert site_said.removeprefix("ERROR: ") in message  # the site's own words too
+
+
+def test_missing_url_or_output_is_named(tmp_path: Path) -> None:
+    with pytest.raises(ToolError, match="link"):
+        rf.fetch_reel(" ", str(tmp_path / "reel.md"), None, fake_download, fake_transcribe)
+    with pytest.raises(ToolError, match="output"):
+        rf.fetch_reel("https://x", "", None, fake_download, fake_transcribe)
+
+
+def test_the_manifest_reads() -> None:
+    manifest = read_manifest(HERE)
+    assert "required" not in manifest["params"]  # the link may come from the input file
+    [cookies] = manifest["config"]
+    assert cookies["secret"] and not cookies["required"] and cookies["env"] == rf.COOKIES_ENV

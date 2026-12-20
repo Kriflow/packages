@@ -264,3 +264,29 @@ permissions = [
   "capabilities: outcomes",
   "capabilities: safe_resume",
 ]
+
+[[packages]]
+name = "reel_fetch"
+description = "Downloads a YouTube, Facebook or Instagram reel or short, transcribes it with Whisper and cuts its frames, writing reel.md with the frames beside it."
+git = "https://github.com/Kriflow/packages.git"
+subfolder = "reel_fetch"
+ref = "reel_fetch-v1.0.0"
+contract = 3
+permissions = [
+  "network: youtube.com",
+  "network: *.youtube.com",
+  "network: youtu.be",
+  "network: *.googlevideo.com",
+  "network: facebook.com",
+  "network: *.facebook.com",
+  "network: fb.watch",
+  "network: *.fbcdn.net",
+  "network: instagram.com",
+  "network: *.instagram.com",
+  "network: *.cdninstagram.com",
+  "install_network: pypi.org",
+  "install_network: files.pythonhosted.org",
+  "install_network: huggingface.co",
+  "install_network: *.hf.co",
+  "credentials: REEL_FETCH_COOKIES",
+]

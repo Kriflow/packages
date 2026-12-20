@@ -1,0 +1,5 @@
+#!/bin/sh
+# chada2d runs its mixer as `<uv> run -q --script mix.py job.json` (CHADA2D_UV). A render has no network to
+# let uv fetch numpy, so this runs mix.py with the Python the install step made (.mix, numpy pinned as mix.py asks).
+while [ "$1" = run ] || [ "$1" = -q ] || [ "$1" = --script ]; do shift; done
+exec "$(dirname "$0")/.mix/bin/python" "$@"

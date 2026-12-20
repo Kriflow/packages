@@ -158,9 +158,10 @@ def design_text(lines: list[dict], table: dict | None) -> tuple[str, int]:
     return " ... ".join([one] * reps), reps
 
 
-def saved_voices(assets_path: str) -> dict[str, str]:
-    """name -> voice_id from the world's eleven_voices/voices.json, keyed by its short name and
-    by its name."""
+def saved_voices(assets_path: str) -> dict[str, dict]:
+    """name -> entry from the world's eleven_voices/voices.json, keyed by its short name and by
+    its name: a saved voice ({voice_id}) or a pinned designed one ({description, seed,
+    preview})."""
     p = Path(assets_path or "/nonexistent") / VOICES / "voices.json"
     if not p.is_file():
         return {}
@@ -170,8 +171,8 @@ def saved_voices(assets_path: str) -> dict[str, str]:
         raise ToolError(f"{VOICES}/voices.json is not JSON: {e}") from None
     out = {}
     for k, v in entries.items() if isinstance(entries, dict) else ():
-        if isinstance(v, dict) and v.get("voice_id"):
-            out[k] = out[v.get("name", k)] = v["voice_id"]
+        if isinstance(v, dict) and (v.get("voice_id") or v.get("description")):
+            out[k] = out[v.get("name", k)] = v
     return out
 
 
@@ -195,6 +196,13 @@ class Script:
                 raise ToolError(f"a line needs line, who and text: {ln}")
             if ln["who"] not in self.cast:
                 raise ToolError(f"line {ln['line']}: {ln['who']} is not in the cast")
+        saved = saved_voices(assets_path)
+        for who, c in self.cast.items():  # a pinned designed voice speaks as a designed one
+            pinned = saved.get(c.get("saved", "")) if isinstance(c, dict) else None
+            if pinned and pinned.get("description"):
+                keep = ("description", "seed", "preview")
+                own = {k: v for k, v in c.items() if k != "saved"}
+                self.cast[who] = {**{k: pinned[k] for k in keep if k in pinned}, **own}
         self.respell = self.d.get("respell", {})
         self.lang = lang_code(self.d.get("language", "ne")) or "ne"
         self.name = self.d.get("name", self.path.stem)
@@ -217,7 +225,9 @@ class Script:
 
     def voice_id(self, who: str) -> str:
         c = self.cast[who]
-        vid = c.get("voice_id") or saved_voices(self.assets_path).get(c.get("saved", ""))
+        vid = c.get("voice_id") or saved_voices(self.assets_path).get(c.get("saved", ""), {}).get(
+            "voice_id"
+        )
         if not vid:
             raise ToolError(
                 f"{who}: no saved voice named {c.get('saved')!r} in the world's"
@@ -531,8 +541,8 @@ def eleven_design(
         "output": str(out),
         "cast": done,
         "characters": q["characters"],
-        "message": f"previews for {names}; pick one per voice at a gate and give it to"
-        ' eleven_assemble as params.pick, as {"' + next(iter(done), "X") + '": 2}',
+        "message": f"previews for {names}; line them up with eleven_lineup, then pick one per"
+        ' voice at a gate, as "' + next(iter(done), "X") + ': 2", for eleven_pick',
     }
 
 
@@ -685,6 +695,292 @@ def eleven_assemble(
         "message": f"{len(rows)} lines, {round(end, 2)} s"
         + ("" if align else ", words not timed")
         + (f"; {'; '.join(data['warnings'])}" if data["warnings"] else ""),
+    }
+
+
+def _earlier(paths: list[str]) -> tuple[dict, dict, list[str]]:
+    """The designed voices' previews (design.json's cast), every take made per line as
+    {line: {take: entry}} (each takes.json; name a second take stage's output takes2.json) and
+    the texts of the other inputs (a gate's decision.md), from a stage's inputs after the
+    script."""
+    designs: dict = {}
+    takes: dict = {}
+    texts: list[str] = []
+    for p in paths:
+        raw = Path(p).read_text()
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            texts.append(raw)
+            continue
+        designs.update(d.get("cast") or {})
+        for line, e in (d.get("takes") or {}).items():
+            takes.setdefault(line, {})[int(e.get("take", 1))] = e
+    return designs, takes, texts
+
+
+def _listen(y, lang: str, align: bool) -> str | None:
+    """What the Aligner's Whisper hears in a clip (48 kHz), or None when not asked."""
+    import audio as A
+    import librosa
+
+    if not align:
+        return None
+    endpoint = os.environ.get(ALIGN_ENV, "").strip()
+    if not endpoint:
+        raise ToolError(
+            f"cannot read the line-up back: no aligner; set Aligner on the package's Setup"
+            f" ({ALIGN_ENV}), a speech engine's URL, or params.align: false to skip it"
+        )
+    try:
+        return A.transcribe(librosa.resample(y, orig_sr=A.SR, target_sr=16000), lang, endpoint)
+    except A.AlignError as e:
+        raise ToolError(f"cannot read the line-up back: {e}") from e
+
+
+def _join(path: Path, clips: list) -> list[float]:
+    """One mp3 of the clips, each after as many beeps as its number (1, 2, 3...) and followed by
+    0.8 s of quiet; answers where each clip starts, in seconds."""
+    import audio as A
+    import numpy as np
+    import soundfile as sf
+
+    parts, starts, t = [], [], 0.0
+    for n, y in clips:
+        label = A.beeps(n)
+        starts.append(round(t + len(label) / A.SR, 2))
+        parts += [label, y, np.zeros(int(0.8 * A.SR), np.float32)]
+        t += (len(label) + len(y)) / A.SR + 0.8
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(path, np.concatenate(parts).astype(np.float32), A.SR, format="MP3")
+    return starts
+
+
+def _cell(value: Any) -> str:
+    return (
+        "-" if value is None else (str(value).replace("|", "/").replace("\n", " ") or "(nothing)")
+    )
+
+
+@mcp.tool(
+    description="Line-ups to pick by ear at a gate: each designed voice's three previews (from"
+    " design.json) read back by the Aligner's Whisper and joined into lineup/<who>.mp3, and every"
+    " line's takes (from takes.json, takes2.json...) into lineup/takes.mp3, a beep per number"
+    " before each; the output (line-up.md) lists them with what Whisper heard and its CER."
+    " Spends nothing."
+)
+def eleven_lineup(
+    idempotency_key: str = "",
+    output_path: str = "",
+    input_path: str = "",
+    input_paths: list[str] | None = None,
+    assets_path: str = "",
+    frontmatter: dict[str, Any] | None = None,
+    who: list[str] | None = None,
+    lines: list[str] | None = None,
+    language: str = "",
+    align: bool = True,
+) -> dict[str, Any]:
+    del idempotency_key, frontmatter
+    import audio as A
+
+    paths = [p for p in [input_path, *(input_paths or [])] if p]
+    if len(paths) < 2:
+        raise ToolError("the stage needs inputs: the script, then design.json and/or takes.json")
+    s = Script(paths[0], assets_path)
+    designs, takes, _ = _earlier(paths[1:])
+    lang = "auto" if language == "auto" else lang_code(language) if language else s.lang
+    if not lang:
+        raise ToolError(f"no Whisper language for {language!r}: a two-letter code, as ne, or auto")
+    out = _out(output_path)
+    md = [f"# Line-up: {s.name}", ""]
+    md += [
+        "A beep per number before each clip: one beep, preview or take 1; two, 2; three, 3.",
+        "CER is coarse (Whisper misspells Nepali); listen, don't pick by it.",
+        "",
+    ]
+    files, picks = [], []
+    for w in [w for w in s.designed(who) if w in designs]:
+        target = " ".join(respell(ln["text"], s.respell) for ln in s.of(w))
+        clips, rows = [], []
+        for n, f in enumerate(designs[w]["previews"], 1):
+            y = A.load(f)
+            try:  # the first time through the lines; the rest repeats them
+                ranges = cut_preview(y, s.of(w), designs[w].get("reps", 1))
+                y, whole = y[int(ranges[0][0] * A.SR) : int(ranges[-1][1] * A.SR)], False
+            except ValueError:
+                whole = True
+            heard = _listen(y, lang, align)
+            cer = None if heard is None else A.cer(target * (1 + whole), heard)
+            clips.append((n, y))
+            rows.append((n, heard, cer, whole))
+        mp3 = out.parent / "lineup" / f"{w}.mp3"
+        starts = _join(mp3, clips)
+        files.append(str(mp3))
+        picks.append(f"{w}: 1")
+        c = s.cast[w]
+        md += [
+            f"## {w}: lineup/{w}.mp3",
+            "",
+            f"{c['description']} (seed {c.get('seed')})",
+            "",
+            f"Says: {target}",
+            "",
+            "| Preview | At | Heard | CER |",
+            "|---|---|---|---|",
+        ]
+        for (n, heard, cer, whole), at in zip(rows, starts, strict=True):
+            uncut = " (uncut, the repeats too)" if whole else ""
+            md.append(f"| {n} | {at} s | {_cell(heard)}{uncut} | {_cell(cer)} |")
+        md.append("")
+    by_line = {ln["line"]: ln for ln in s.lines}
+    chosen = [x for x in by_line if x in takes and (not lines or x in lines)]
+    if chosen:
+        clips, rows = [], []
+        for x in chosen:
+            target = respell(by_line[x]["text"], s.respell)
+            for n, e in sorted(takes[x].items()):
+                y = A.load(e["file"])
+                t0, t1 = A.edges(y)
+                y = y[int(max(0, t0 - 0.03) * A.SR) : int((t1 + 0.08) * A.SR)]
+                heard = _listen(y, lang, align)
+                clips.append((n, y))
+                rows.append(
+                    (
+                        x,
+                        by_line[x]["who"],
+                        n,
+                        heard,
+                        None if heard is None else A.cer(target, heard),
+                    )
+                )
+        mp3 = out.parent / "lineup" / "takes.mp3"
+        starts = _join(mp3, clips)
+        files.append(str(mp3))
+        picks += [f"{x}: 2" for x in chosen if len(takes[x]) > 1][:1]
+        md += [
+            "## Takes: lineup/takes.mp3",
+            "",
+            "| Line | Who | Take | At | Heard | CER |",
+            "|---|---|---|---|---|---|",
+        ]
+        for (x, wh, n, heard, cer), at in zip(rows, starts, strict=True):
+            md.append(f"| {x} | {wh} | {n} | {at} s | {_cell(heard)} | {_cell(cer)} |")
+        md.append("")
+    if not files:
+        raise ToolError("nothing to line up: no designed voice in design.json, no takes.json")
+    md += [f"Pick in the gate's note, as `{', '.join(picks)}`; eleven_pick reads it.", ""]
+    out.write_text("\n".join(md))
+    return {"output": str(out), "lineups": files, "message": f"{len(files)} line-ups"}
+
+
+def _picked(texts: list[str], names: list[str]) -> dict[str, int]:
+    """`J: 2, W: 1` (or `J=2`) in a gate's note, for the names given (any case); a decision's
+    frontmatter is skipped."""
+    import re
+
+    by = {n.lower(): n for n in names}
+    out = {}
+    for t in texts:
+        if t.startswith("---"):
+            t = t.split("\n---", 1)[-1]
+        for k, v in re.findall(r"([A-Za-z][\w-]*)\s*[:=]\s*(\d+)", t):
+            if k.lower() in by:
+                out[by[k.lower()]] = int(v)
+    return out
+
+
+@mcp.tool(
+    description="The picks from a gate: inputs the script, design.json, takes.json(s) and the"
+    " gate's decision.md, whose note names a preview per designed voice and a take per line, as"
+    " `J: 2, W: 1, H3: 2`. Writes the script with the picks (output voice.json: each designed"
+    " voice's preview, each picked line's take) and pins each picked designed voice in the"
+    " world's eleven_voices/voices.json. Spends nothing."
+)
+def eleven_pick(
+    idempotency_key: str = "",
+    output_path: str = "",
+    input_path: str = "",
+    input_paths: list[str] | None = None,
+    assets_path: str = "",
+    frontmatter: dict[str, Any] | None = None,
+    pick: dict[str, int] | None = None,
+    save: bool = True,
+) -> dict[str, Any]:
+    del idempotency_key, frontmatter
+    paths = [p for p in [input_path, *(input_paths or [])] if p]
+    if len(paths) < 2:
+        raise ToolError("the stage needs inputs: the script, design.json and the gate's decision")
+    s = Script(paths[0], assets_path)
+    designs, takes, texts = _earlier(paths[1:])
+    designed = [w for w in s.designed() if w in designs]
+    lines = [x for x in (ln["line"] for ln in s.lines) if x in takes]
+    picks = {**_picked(texts, designed + lines), **(pick or {})}
+    if bad := [k for k in picks if k not in designed + lines]:
+        raise ToolError(f"{bad}: neither a designed voice in design.json nor a line with takes")
+    d = json.loads(s.path.read_text())  # the script as written, saved voices not expanded
+    missing = []
+    for w in designed:
+        p = picks.get(w) or s.cast[w].get("preview")
+        if not p:
+            missing.append(w)
+        elif not 1 <= p <= len(designs[w]["previews"]):
+            raise ToolError(f"{w}: preview {p} is not one of 1 to {len(designs[w]['previews'])}")
+        else:
+            d["cast"][w]["preview"] = p
+    if missing:
+        raise ToolError(
+            f"no preview picked for {', '.join(missing)}: the note says it, as `"
+            + ", ".join(f"{w}: 2" for w in missing)
+            + "`"
+        )
+    for ln in d["lines"]:
+        if ln["line"] in picks and ln["line"] in lines:
+            n = picks[ln["line"]]
+            if n not in takes[ln["line"]]:
+                raise ToolError(f"line {ln['line']} has no take {n}: {sorted(takes[ln['line']])}")
+            ln["take"] = takes[ln["line"]][n]["file"]
+    out = _out(output_path)
+    _write(out, d)
+    pinned = []
+    if save and assets_path:
+        f = Path(assets_path) / VOICES / "voices.json"
+        voices = json.loads(f.read_text()) if f.is_file() else {}
+        for w in [w for w in designed if w in picks]:
+            c, p = s.cast[w], picks[w]
+            key = c.get("slug") or w
+            old = voices.get(key)
+            if isinstance(old, dict) and (
+                old.get("voice_id")
+                or (old.get("description"), old.get("seed")) != (c["description"], c.get("seed"))
+            ):
+                key = f"{key}-{s.name}"  # never over another voice
+            voices[key] = {
+                "name": c.get("name", key),
+                "description": c["description"],
+                "seed": c.get("seed"),
+                "preview": p,
+                "generated_voice_id": (designs[w].get("ids") or [None] * p)[p - 1],
+                "from": f"{s.name} design {w}_{p} ({DESIGN_MODEL}, seed {c.get('seed')}),"
+                f" picked at a gate {time.strftime('%Y-%m-%d')}",
+            }
+            pinned.append(key)
+        if pinned:
+            try:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(json.dumps(voices, ensure_ascii=False, indent=1))
+            except OSError as e:
+                raise ToolError(
+                    f"cannot pin the voices in {VOICES}/voices.json ({e}): the folder must be the"
+                    " sandbox's user's (chown -R root:root in Docker); the picked voice.json is"
+                    " written"
+                ) from None
+    said = ", ".join(f"{k} {v}" for k, v in picks.items()) or "the cast's previews"
+    return {
+        "output": str(out),
+        "picks": picks,
+        "pinned": pinned,
+        "message": f"picked {said}" + (f"; pinned {', '.join(pinned)}" if pinned else ""),
     }
 
 

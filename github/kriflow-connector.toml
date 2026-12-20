@@ -1,27 +1,38 @@
-# The github connector (README.md beside this file): writes to GitHub from connector stages,
-# over its REST API. Off until a world enables it.
+# The github connector (README.md beside this file): the GitHub CLI for stages, plus open_pr, the
+# one write gh lacks without a clone. Off until a world enables it.
 name = "github"
-version = "1.0.0"
+version = "2.0.0"
 contract = 3
 label = "GitHub"
-about = "Writes to GitHub from a connector stage: opens a pull request with the stage's files, opens an issue, or comments on one."
-kind = "stage"
-stage_types = ["connector"]
+about = "The GitHub CLI (gh) for stages, as far as the token allows, plus open_pr: a stage's files committed under one folder on a new branch, as a pull request."
+kind = "tool"
+stage_types = ["swarm", "connector"]
 enable_by_default = false
 
-planner_notes = """Connector stages only; pick the tool with params.tool. open_pr (the default, also called github): inputs are the files, committed as <folder>/<file name> on a new branch; params repo, base (main), branch, folder, title, body; output pr.md. create_issue: params repo, title, body, labels; output issue.md. comment: params repo, number, body; output comment.md."""
+planner_notes = """Tools: gh (args: gh's arguments as a list, no shell; cwd: a folder inside the stage folder; answers exit_code, stdout, stderr; in a connector stage stdout is the output file and a non-zero exit fails it) and open_pr (also the default tool github): inputs are the files, committed as <folder>/<file name> on a new branch; params repo, base (main), branch, folder, title, body, and vars (an input file name whose frontmatter fills {name} in those); output pr.md. Pick the tool with params.tool. gh auth, config, extension, alias, codespace, secret, variable, attestation, ssh-key and gpg-key are refused."""
 
 runtime = "uv"
-install = ["uv", "sync", "--frozen", "--no-dev"]
+# Its Python beside it (uv), then the gh release for Linux x64 (fetch.py, checked against a
+# pinned SHA-256) in vendor/gh here (ADR 0026).
+install = ["sh", "-c", "uv sync --frozen --no-dev && .venv/bin/python fetch.py"]
 command = [".venv/bin/python", "github_connector.py"]
 
 [params]
 type = "object"
 additionalProperties = false
-required = ["repo"]
+[params.properties.args]
+type = "array"
+items = { type = "string" }
+description = "gh: its arguments, as [\"issue\", \"create\", \"--repo\", \"owner/name\", \"--title\", \"T\", \"--body\", \"B\"]"
+[params.properties.cwd]
+type = "string"
+description = "gh: a folder inside the stage folder to run in"
 [params.properties.repo]
 type = "string"
-description = "owner/name, any repository the token reaches"
+description = "open_pr: owner/name, any repository the token reaches"
+[params.properties.vars]
+type = "string"
+description = "open_pr: an input's file name whose frontmatter fills {name} placeholders in branch, folder, title and body"
 [params.properties.base]
 type = "string"
 default = "main"
@@ -34,25 +45,17 @@ type = "string"
 description = "open_pr: the repository folder the files go under; must not exist on base"
 [params.properties.title]
 type = "string"
-description = "open_pr (also the commit message) and create_issue"
+description = "open_pr: the pull request's title, also the commit message"
 [params.properties.body]
 type = "string"
-description = "the pull request's description, the issue's or the comment's text"
-[params.properties.labels]
-type = "array"
-items = { type = "string" }
-description = "create_issue: labels, which must exist in the repository"
-[params.properties.number]
-type = "integer"
-minimum = 1
-description = "comment: the issue or pull request to comment on"
+description = "open_pr: the pull request's description"
 
 [[inputs]]
 description = "open_pr: the files to commit, each as <folder>/<its file name>"
 media_type = "application/octet-stream"
 
 [[outputs]]
-description = "pr.md, issue.md or comment.md: frontmatter number (or id) and url"
+description = "open_pr: pr.md, frontmatter number, url and branch; gh: its stdout"
 media_type = "text/markdown"
 
 [setup]
@@ -66,8 +69,10 @@ type = "string"
 secret = true
 required = true
 env = "GITHUB_TOKEN"
-help = "A fine-grained personal access token for the repositories stages may write to: Contents, Pull requests and Issues, read and write."
+help = "A fine-grained personal access token for the repositories stages may use, without the Administration permission (README, What the token should allow)."
 
-# Its sandbox (ADR 0021): GitHub's REST API only.
+# Its sandbox (ADR 0021): GitHub's API, git over https and uploads (gh release upload); the
+# install step reaches GitHub's release downloads for gh.
 [permissions]
-network = ["api.github.com"]
+network = ["api.github.com", "github.com", "uploads.github.com", "codeload.github.com"]
+install_network = ["github.com", "release-assets.githubusercontent.com"]

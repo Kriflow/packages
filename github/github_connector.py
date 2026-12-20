@@ -1,20 +1,27 @@
-"""The github connector: a stdio MCP server that writes to GitHub from connector stages, over
-its REST API only. No git binary. Every tool takes `repo` (owner/name, any repository the token
-reaches) and writes its output file's frontmatter.
+"""The github connector: a stdio MCP server giving stages the GitHub CLI, plus the one write gh
+lacks without a clone.
 
-`open_pr` (also `github`, the default tool of a stage calling this package) commits the stage's
-`input_paths`, each as `<folder>/<its file name>`, in one commit on a new `branch` on top of
-`base` (git data API: blobs, a tree, a commit, a ref), then opens a pull request. A retry is
-safe: an open pull request from the branch is returned as it is, and a branch whose only commit
-holds the same files gets its pull request. A branch with other commits, a folder already on
-base and a folder outside the repository are refused. `create_issue` opens an issue, `comment`
-comments on an issue or pull request. `check_token` is its Setup test. The token arrives as
-`GITHUB_TOKEN` and is never logged or answered.
+`gh` runs the bundled gh with `args` (no shell) in a folder of the stage, with a minimal
+environment, a fresh HOME and the token as GH_TOKEN; commands that reach the token, the host's
+setup or keys are refused, and the token is redacted from what it answers. The token's own
+permissions are the real limit.
+
+`open_pr` (also `github`, the default tool of a connector stage calling this package) commits
+the stage's `input_paths`, each as `<folder>/<its file name>`, in one commit on a new `branch` on
+top of `base` (git data API: blobs, a tree, a commit, a ref), then opens a pull request. A retry
+is safe: an open pull request from the branch is returned as it is, and a branch whose only
+commit holds the same files gets its pull request. A branch with other commits, a folder already
+on base and a folder outside the repository are refused. `check_token` is its Setup test. The
+token arrives as `GITHUB_TOKEN` and is never logged or answered.
 """
 
 import base64
 import os
+import posixpath
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
@@ -108,7 +115,8 @@ def _tree(http: httpx.Client, repo: str, base_tree: str, files: dict[str, bytes]
             f"/repos/{repo}/git/blobs",
             json={"content": base64.b64encode(content).decode(), "encoding": "base64"},
         )
-        entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        mode = "100755" if path.endswith(".sh") else "100644"
+        entries.append({"path": path, "mode": mode, "type": "blob", "sha": blob["sha"]})
     made = _call(
         http, "POST", f"/repos/{repo}/git/trees", json={"base_tree": base_tree, "tree": entries}
     )
@@ -191,6 +199,48 @@ def open_pr(
     return {"number": pr["number"], "url": pr["html_url"], "branch": branch}
 
 
+_FRONT = re.compile(r"^---\n(.*?)\n---", re.S)
+_PLACEHOLDER = re.compile(r"\{([A-Za-z_]\w*)\}")
+
+
+def frontmatter_of(paths: list[str], name: str) -> dict[str, str]:
+    """The flat `key: value` frontmatter of the input named `name`."""
+    found = [p for p in paths if Path(p).name == name]
+    if not found:
+        raise ToolError(f"vars names {name!r}, which is not one of the stage's inputs")
+    head = _FRONT.match(Path(found[0]).read_text())
+    out = {}
+    # ponytail: flat scalars only, no YAML lists or nesting; use a YAML parser if a var needs them
+    for line in head.group(1).splitlines() if head else []:
+        key, sep, value = line.partition(":")
+        if sep and key.strip() and not key.startswith((" ", "#")):
+            value = value.strip()
+            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            out[key.strip()] = value
+    return out
+
+
+def fill(text: str, values: dict[str, str]) -> str:
+    """`text` with each {name} replaced from `values`; an unknown name fails."""
+
+    def one(m: re.Match[str]) -> str:
+        if m.group(1) not in values:
+            known = ", ".join(sorted(values)) or "none, give params.vars"
+            raise ToolError(f"{{{m.group(1)}}} is not in the vars frontmatter (it has {known})")
+        return values[m.group(1)]
+
+    return _PLACEHOLDER.sub(one, text)
+
+
+def run_line(frontmatter: dict[str, Any] | None) -> str:
+    fm = frontmatter or {}
+    if not fm.get("run"):
+        return ""
+    world = f" in world {fm['world']}" if fm.get("world") else ""
+    return f"\n\nOpened by Kriflow run {fm['run']}{world}."
+
+
 def _repo(repo: str) -> str:
     if not _REPO.match(repo or ""):
         raise ToolError(f"github needs params.repo as owner/name, got {repo!r}")
@@ -201,29 +251,6 @@ def write_output(output_path: str, fields: dict[str, Any], line: str) -> None:
     if output_path:
         front = "".join(f"{k}: {v}\n" for k, v in fields.items())
         Path(output_path).write_text(f"---\n{front}---\n\n{line}\n")
-
-
-def create_issue_with(
-    http: httpx.Client, repo: str, title: str, body: str, labels: list[str]
-) -> dict[str, Any]:
-    if not title.strip():
-        raise ToolError("create_issue needs params.title")
-    made = _call(
-        http,
-        "POST",
-        f"/repos/{_repo(repo)}/issues",
-        json={"title": title, "body": body, "labels": labels},
-    )
-    return {"number": made["number"], "url": made["html_url"]}
-
-
-def comment_with(http: httpx.Client, repo: str, number: int, body: str) -> dict[str, Any]:
-    if not number or not body.strip():
-        raise ToolError("comment needs params.number and params.body")
-    made = _call(
-        http, "POST", f"/repos/{_repo(repo)}/issues/{int(number)}/comments", json={"body": body}
-    )
-    return {"id": made["id"], "url": made["html_url"]}
 
 
 def token_check_with(http: httpx.Client) -> dict[str, Any]:
@@ -257,9 +284,13 @@ def open_pr_tool(
     folder: str = "",
     title: str = "",
     body: str = "",
+    vars: str = "",
 ) -> dict[str, Any]:
-    del idempotency_key, assets_path, frontmatter
+    del idempotency_key, assets_path
     paths = input_paths or ([input_path] if input_path else [])
+    values = frontmatter_of(paths, vars) if vars else {}
+    branch, folder, title, body = (fill(v, values) for v in (branch, folder, title, body))
+    body += run_line(frontmatter)
     with _client() as http:
         pr = open_pr(http, repo, base, branch, folder, title, body, paths)
     write_output(output_path, pr, f"Pull request #{pr['number']} on {repo}: {title}")
@@ -270,43 +301,121 @@ mcp.add_tool(open_pr_tool, name="open_pr", description=_OPEN_PR)
 mcp.add_tool(open_pr_tool, name="github", description="The default tool: open_pr. " + _OPEN_PR)
 
 
-@mcp.tool(description="Open an issue in params.repo; writes issue.md with its number and url.")
-def create_issue(
+DENIED = {
+    "auth", "extension", "ext", "alias", "config", "codespace", "cs", "secret", "variable", "var",
+    "attestation", "ssh-key", "gpg-key",
+}  # fmt: skip
+"""Top-level gh commands refused: they reach the token, the host's setup or keys."""
+DENIED_API = ("user/keys", "authorizations", "applications")
+OUT_MAX = 100_000
+"""Characters kept of each of stdout and stderr."""
+TIMEOUT = 600
+
+
+def gh_path() -> str:
+    """The gh the install step unpacked beside this file, else one on PATH."""
+    vendored = Path(__file__).parent / "vendor" / "gh" / "bin" / "gh"
+    found = str(vendored) if vendored.is_file() else shutil.which("gh")
+    if not found:
+        raise ToolError("github: no gh binary; reinstall the package")
+    return found
+
+
+def refusal(args: list[str]) -> str | None:
+    """Why `args` are refused, or None."""
+    if any(a == "--show-token" or a.startswith("--show-token=") for a in args):
+        return "--show-token is refused"
+    words = [a for a in args if not a.startswith("-")]
+    if words and words[0].lower() in DENIED:
+        return f"gh {words[0]} is refused: it reaches the token, the host or keys"
+    if words and words[0].lower() == "api":
+        for w in words[1:]:
+            endpoint = re.sub(r"^https?://[^/]+", "", w.split("?")[0]).lower()
+            endpoint = posixpath.normpath("/" + endpoint).lstrip("/")
+            if endpoint.startswith(DENIED_API):
+                return f"gh api {w} is refused"
+    return None
+
+
+def _cut(text: str, token: str) -> str:
+    if token:
+        text = text.replace(token, "***")
+    return text if len(text) <= OUT_MAX else text[:OUT_MAX] + "\n... (cut)"
+
+
+def run_gh(args: list[str], cwd: str, token: str, stage_dir: str, gh: str) -> dict[str, Any]:
+    """gh run with `args` (no shell) in `cwd` inside the stage folder, a minimal environment and
+    a fresh HOME; its exit code and output, the token redacted."""
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise ToolError("gh needs args as a list of strings")
+    if why := refusal(args):
+        raise ToolError(why)
+    where = None
+    if stage_dir:
+        root = Path(stage_dir).resolve()
+        where = (root / cwd).resolve()
+        if where != root and root not in where.parents:
+            raise ToolError(f"cwd {cwd!r} is outside the stage folder")
+        if not where.is_dir():
+            raise ToolError(f"cwd {cwd!r} is no folder")
+    elif cwd:
+        raise ToolError("cwd needs a stage folder; this process was given none")
+    with tempfile.TemporaryDirectory() as home:
+        env = {
+            "GH_TOKEN": token,
+            "HOME": home,
+            "GH_CONFIG_DIR": str(Path(home) / "gh"),
+            "XDG_CONFIG_HOME": home,
+            "GH_NO_UPDATE_NOTIFIER": "1",
+            "GH_PROMPT_DISABLED": "1",
+            "NO_COLOR": "1",
+            # gh's own folder, then the system's for git (gh repo clone, gh pr checkout).
+            "PATH": f"{Path(gh).parent}:/usr/bin:/bin",
+        }
+        try:
+            done = subprocess.run(
+                [gh, *args],
+                cwd=where or home,
+                env=env,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            raise ToolError(f"gh took over {TIMEOUT} s and was stopped") from None
+    return {
+        "exit_code": done.returncode,
+        "stdout": _cut(done.stdout, token),
+        "stderr": _cut(done.stderr, token),
+    }
+
+
+@mcp.tool(
+    description="Run the GitHub CLI: args is gh's arguments as a list (no shell), as"
+    " ['pr', 'list', '--repo', 'owner/name', '--json', 'number,title']. cwd is a folder inside the"
+    " stage folder. Answers exit_code, stdout and stderr. auth, config, extension, alias,"
+    " codespace, secret, variable, attestation, ssh-key and gpg-key are refused."
+)
+def gh(
+    args: list[str],
+    cwd: str = "",
     idempotency_key: str = "",
     output_path: str = "",
     input_path: str = "",
     input_paths: list[str] | None = None,
     assets_path: str = "",
     frontmatter: dict[str, Any] | None = None,
-    repo: str = "",
-    title: str = "",
-    body: str = "",
-    labels: list[str] | None = None,
 ) -> dict[str, Any]:
     del idempotency_key, input_path, input_paths, assets_path, frontmatter
-    with _client() as http:
-        issue = create_issue_with(http, repo, title, body, labels or [])
-    write_output(output_path, issue, f"Issue #{issue['number']} on {repo}: {title}")
-    return {"output": output_path, **issue}
-
-
-@mcp.tool(description="Comment on issue or pull request params.number of params.repo.")
-def comment(
-    idempotency_key: str = "",
-    output_path: str = "",
-    input_path: str = "",
-    input_paths: list[str] | None = None,
-    assets_path: str = "",
-    frontmatter: dict[str, Any] | None = None,
-    repo: str = "",
-    number: int = 0,
-    body: str = "",
-) -> dict[str, Any]:
-    del idempotency_key, input_path, input_paths, assets_path, frontmatter
-    with _client() as http:
-        made = comment_with(http, repo, number, body)
-    write_output(output_path, made, f"Commented on #{number} of {repo}.")
-    return {"output": output_path, **made}
+    stage_dir = os.environ.get("KRIFLOW_STAGE_DIR") or os.environ.get("SWARMIFY_STAGE_DIR", "")
+    out = run_gh(args, cwd, _token(), stage_dir, gh_path())
+    if output_path:  # a connector stage: a failure fails it, stdout is its output
+        if out["exit_code"]:
+            raise ToolError(f"gh exited {out['exit_code']}: {out['stderr'][-2000:]}")
+        Path(output_path).write_text(out["stdout"])
+        return {"output": output_path, **out}
+    return out
 
 
 @mcp.tool(description="Check the token works and list the repositories it reaches.")

@@ -1,62 +1,107 @@
 # github
 
-Writes to GitHub from connector stages, over its REST API only (no git binary): opens a pull
-request with a stage's files, opens an issue, or comments on an issue or pull request. Its
-`stage_types` are connector only, so agents in swarm stages never hold its write access. It is a
-Connector Package, off until a world enables it.
+The GitHub CLI for stages: agents in swarm stages and connector stages run `gh` with the
+package's token, as far as that token allows. Plus `open_pr`, the one write gh cannot do without
+a clone: a stage's files committed under one folder on a new branch, as a pull request, over
+GitHub's REST API. It is a Connector Package, off until a world enables it.
 
 ## Setup
 
 **GitHub token** (`token`, reaching the connector as `GITHUB_TOKEN`), a Credential, required.
-Make a fine-grained personal access token on github.com (Settings, Developer settings,
-Fine-grained tokens) for the repositories stages may write to, with **Contents**, **Pull
-requests** and **Issues**: read and write (only what the tools you use need). It is never shown
-again, logged or put in an answer.
-
 Saving runs the Setup test (`check_token`): it signs in and lists the repositories the token
-reaches, writing nothing.
+reaches, writing nothing. The token is never shown again, logged or put in an answer.
+
+### What the token should allow
+
+The token is the real limit on what stages can do, so give it only what the world needs. Use a
+fine-grained personal access token (github.com, Settings, Developer settings, Fine-grained
+tokens) on only the repositories stages should touch, with:
+
+- **Contents**: read and write (`open_pr`, `gh release`, `gh repo clone`);
+- **Pull requests**: read and write (`open_pr`, `gh pr`);
+- **Issues**: read and write, if stages open or comment on issues (`gh issue`);
+- **Metadata**: read (always given).
+
+Leave out **Administration** (deleting or renaming repositories, changing settings), and
+anything else no stage needs (Actions, Secrets, Workflows, Webhooks). A classic token is broader
+than any of this; don't use one.
 
 ## Tools
 
-A stage picks one with `params.tool`; without it the stage calls `github`, which is `open_pr`.
-Every tool takes `params.repo` (`owner/name`, any repository the token reaches) and writes its
-`output` with frontmatter and one line of text.
+The package is a tool connector for swarm stages and connector stages. A connector stage picks a
+tool with `params.tool`; without it the stage calls `github`, which is `open_pr`. The package
+cannot limit a tool to one stage type, so agents in a swarm stage see `open_pr` too.
 
-- **`open_pr`**: commits the stage's `inputs`, each as `<folder>/<its file name>`, in one commit
-  (its message the title) on a new `branch` on top of `base` (main), then opens a pull request.
-  Params `branch`, `folder`, `title`, `body`, `base`. Output `pr.md`: `number`, `url`, `branch`.
-  It refuses, writing nothing, a `folder` that is absolute or climbs out with `..`, two inputs
-  with the same file name, a `folder` that already exists on `base`, and a `branch` that exists
-  with other commits. A retry is safe: an open pull request from the branch is returned as it
-  is, and a branch whose only commit holds the same files gets its pull request. Only the named
-  input files are committed, not folders beside them.
-- **`create_issue`**: params `title`, `body`, `labels` (each must exist in the repository).
-  Output `issue.md`: `number`, `url`. A retried call opens a second issue.
-- **`comment`**: params `number` (an issue or pull request) and `body`. Output `comment.md`:
-  `id`, `url`.
+### gh
 
-## Example
+Runs the bundled gh with `args`, a list of strings (no shell: gh is executed directly), and
+answers `exit_code`, `stdout` and `stderr` (each cut at 100,000 characters). `cwd` is a folder
+inside the stage folder (`KRIFLOW_STAGE_DIR`) to run in; one outside it is refused. In a
+connector stage, stdout is written to the stage's output and a non-zero exit fails the stage.
 
-A workflow handing an episode folder to a repository for review:
+```yaml
+- connector: issue
+  calls: github
+  output: issue.txt
+  params:
+    tool: gh
+    args: [issue, create, --repo, owner/name, --title, "Render failed", --body, "See the run."]
+```
+
+Guards, as a backstop to the token's own permissions:
+
+- Refused commands: `auth`, `extension`/`ext`, `alias`, `config`, `codespace`/`cs`, `secret`,
+  `variable`/`var`, `attestation`, `ssh-key`, `gpg-key`; `--show-token` anywhere; `gh api` on
+  `/user/keys`, `/authorizations` and `/applications`.
+- gh runs with only `GH_TOKEN`, a fresh temporary `HOME` and gh config folder (no gh config of
+  the host), `GH_NO_UPDATE_NOTIFIER=1`, `GH_PROMPT_DISABLED=1`, `NO_COLOR=1`, and a `PATH` of
+  gh's folder then `/usr/bin:/bin` (for git, which `gh repo clone` and `gh pr checkout` need).
+  Nothing else of the process's environment.
+- The token is replaced by `***` in stdout and stderr.
+
+The install step downloads gh 2.108.0 for Linux x64 from GitHub's releases, checks its pinned
+SHA-256 and unpacks it to `vendor/gh/` (`fetch.py`). Elsewhere it downloads nothing and the tool
+runs a `gh` found on PATH.
+
+### open_pr
+
+Commits the stage's `inputs`, each as `<folder>/<its file name>` (files ending `.sh` as
+executable), in one commit, with the title as its message, on a new `branch` on top of `base`
+(main), then opens a pull request. Params `repo` (`owner/name`, any repository the token
+reaches), `branch`, `folder`, `title`, `body`, `base`, `vars`. Output `pr.md`: frontmatter
+`number`, `url`, `branch`. The body gets a last line naming the Kriflow run (and its world).
+
+`branch`, `folder`, `title` and `body` may hold `{name}` placeholders, filled from the
+frontmatter of the input whose file name `vars` gives (flat `key: value` lines). A name that
+frontmatter lacks fails the stage before anything is written.
+
+It refuses, writing nothing, a `folder` that is absolute or climbs out with `..`, two inputs
+with the same file name, a `folder` that already exists on `base`, and a `branch` that exists
+with other commits. A retry is safe: an open pull request from the branch is returned as it is,
+and a branch whose only commit holds the same files gets its pull request opened. Only the named
+input files are committed, not folders beside them.
 
 ```yaml
 - connector: handoff
   calls: github
-  inputs: [script.rpy, breakdown.md, episode.json, SOURCE.md]
+  inputs: [SOURCE.md, script.rpy, breakdown.md, episode.json, build.sh]
   output: pr.md
   params:
     tool: open_pr
     repo: owner/episodes
-    branch: reel/cat-sleep
-    folder: episodes/cat-sleep
-    title: "Cat sleep (reel)"
-    body: "From https://example.com/reel"
+    vars: SOURCE.md            # its frontmatter has slug, title, url
+    branch: "reel/{slug}"
+    folder: "episodes/{slug}"
+    title: "{title} (reel)"
+    body: "From {url}"
 ```
 
 ## Tests
 
-`test_github.py` runs against a fake GitHub (httpx's MockTransport over an in-memory
-repository): for `open_pr` the happy path, a retry, a conflicting branch, a path escape, an
-existing folder and a bad token; a happy path and an error for `create_issue` and `comment`;
-then the package installed through the core's install path and started over stdio. No real
-GitHub calls. Run them as the repository's README says (Tests).
+`test_github.py`: `open_pr` against a fake GitHub (httpx's MockTransport over an in-memory
+repository): the happy path, a retry, a conflicting branch, a path escape, an existing folder, a
+bad token, placeholders filled and an unknown one, the `.sh` mode and the run line. `gh` against
+a fake gh binary: a run in the stage folder, the minimal environment, token redaction, every
+refused command and a cwd outside the stage folder. Then the package is installed through the
+core's install path and started over stdio. No real GitHub calls. Run them as the repository's
+README says (Tests).

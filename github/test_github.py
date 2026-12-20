@@ -6,6 +6,7 @@ stdio MCP, as the core runs it."""
 import hashlib
 import json
 import shutil
+import sys
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -83,7 +84,10 @@ class FakeGitHub:
         if path == "/git/blobs":
             return httpx.Response(201, json={"sha": sha(body["content"])})
         if path == "/git/trees":
-            tree = {**self.trees[body["base_tree"]], **{e["path"]: e["sha"] for e in body["tree"]}}
+            tree = {
+                **self.trees[body["base_tree"]],
+                **{e["path"]: f"{e['sha']} {e['mode']}" for e in body["tree"]},
+            }
             self.trees[key := sha(tree)] = tree
             return httpx.Response(201, json={"sha": key})
         if path == "/git/commits":
@@ -100,13 +104,6 @@ class FakeGitHub:
             pr = {**body, "number": n, "html_url": f"https://github.com/{REPO}/pull/{n}"}
             self.pulls.append(pr)
             return httpx.Response(201, json=pr)
-        if path == "/issues":
-            if any(lb != "bug" for lb in body["labels"]):
-                return httpx.Response(422, json={"message": "Validation Failed"})
-            n = 100 + len(self.writes)
-            return httpx.Response(201, json={"number": n, "html_url": f"https://x/issues/{n}"})
-        if path.endswith("/comments"):
-            return httpx.Response(201, json={"id": 7, "html_url": "https://x/c/7"})
         raise AssertionError(f"unexpected {request.method} {path}")
 
     def client(self, token: str = TOKEN) -> httpx.Client:
@@ -209,25 +206,126 @@ def test_a_bad_token_says_so_without_showing_it(
         }
 
 
-def test_an_issue_opens_with_its_labels() -> None:
-    with FakeGitHub().client() as http:
-        made = gp.create_issue_with(http, REPO, "Broken", "steps", ["bug"])
-    assert made == {"number": 101, "url": "https://x/issues/101"}
+@pytest.fixture
+def episode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[FakeGitHub, list[str]]:
+    (tmp_path / "SOURCE.md").write_text(
+        '---\nslug: cat-nap\ntitle: "Cat nap"\nurl: https://x/r\n---\n\nThe reel.\n'
+    )
+    (tmp_path / "build.sh").write_text("#!/bin/sh\n")
+    gh = FakeGitHub()
+    monkeypatch.setattr(gp, "_client", gh.client)
+    return gh, [str(tmp_path / "SOURCE.md"), str(tmp_path / "build.sh")]
 
 
-def test_an_issue_with_an_unknown_label_says_what_github_said() -> None:
-    with FakeGitHub().client() as http, pytest.raises(ToolError, match="422.*Validation"):
-        gp.create_issue_with(http, REPO, "Broken", "steps", ["nope"])
+def test_placeholders_fill_from_the_vars_frontmatter_and_the_run_is_named(
+    episode: tuple[FakeGitHub, list[str]], tmp_path: Path
+) -> None:
+    gh, paths = episode
+    out = tmp_path / "pr.md"
+    pr = gp.open_pr_tool(
+        output_path=str(out),
+        input_paths=paths,
+        frontmatter={"world": "chada", "run": "run_7", "stage": "handoff"},
+        repo=REPO,
+        branch="reel/{slug}",
+        folder="episodes/{slug}",
+        title="{title} (reel)",
+        body="From {url}",
+        vars="SOURCE.md",
+    )
+    assert pr["branch"] == "reel/cat-nap"
+    (sent,) = gh.pulls
+    assert sent["title"] == "Cat nap (reel)"
+    assert sent["body"] == "From https://x/r\n\nOpened by Kriflow run run_7 in world chada."
+    tree = gh.trees[gh.commits[gh.refs["reel/cat-nap"]]["tree"]]
+    assert tree["episodes/cat-nap/build.sh"].endswith(" 100755")
+    assert tree["episodes/cat-nap/SOURCE.md"].endswith(" 100644")
+    assert "branch: reel/cat-nap" in out.read_text()
 
 
-def test_a_comment_answers_its_id_and_url() -> None:
-    with FakeGitHub().client() as http:
-        assert gp.comment_with(http, REPO, 3, "done") == {"id": 7, "url": "https://x/c/7"}
+def test_an_unknown_placeholder_fails_before_any_write(
+    episode: tuple[FakeGitHub, list[str]],
+) -> None:
+    gh, paths = episode
+    with pytest.raises(ToolError, match=r"\{take\} is not in the vars frontmatter"):
+        gp.open_pr_tool(
+            input_paths=paths, repo=REPO, branch="reel/{slug}", folder="e/{slug}",
+            title="{title}", body="take {take}", vars="SOURCE.md",
+        )  # fmt: skip
+    assert gh.writes == []
 
 
-def test_a_comment_on_a_repository_the_token_cannot_see_fails() -> None:
-    with FakeGitHub().client() as http, pytest.raises(ToolError, match="404.*cannot see it"):
-        gp.comment_with(http, "other/repo", 3, "done")
+# gh
+
+
+@pytest.fixture
+def fake_gh(tmp_path: Path) -> str:
+    """A gh that answers its args and environment as JSON, and prints the token if asked."""
+    path = tmp_path / "bin" / "gh"
+    path.parent.mkdir()
+    path.write_text(
+        f"#!{sys.executable}\nimport json, os, sys\n"
+        "if sys.argv[1:] == ['leak']: print('token=' + os.environ['GH_TOKEN'], file=sys.stderr)\n"
+        "print(json.dumps({'args': sys.argv[1:], 'env': dict(os.environ), 'cwd': os.getcwd()}))\n"
+        "sys.exit(3 if sys.argv[1:] == ['fail'] else 0)\n"
+    )
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_gh_runs_with_its_args_in_the_stage_folder(fake_gh: str, tmp_path: Path) -> None:
+    (tmp_path / "stage" / "work").mkdir(parents=True)
+    out = gp.run_gh(["pr", "list"], "work", TOKEN, str(tmp_path / "stage"), fake_gh)
+    said = json.loads(out["stdout"])
+    assert (out["exit_code"], said["args"]) == (0, ["pr", "list"])
+    assert Path(said["cwd"]).resolve() == (tmp_path / "stage" / "work").resolve()
+
+
+def test_gh_gets_only_a_minimal_environment(fake_gh: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SECRET_OF_THE_HOST", "x")
+    env = json.loads(gp.run_gh(["status"], "", TOKEN, "", fake_gh)["stdout"])["env"]
+    env = {
+        k: v
+        for k, v in env.items()
+        if k not in ("PWD", "SHLVL", "_", "LC_CTYPE", "__CF_USER_TEXT_ENCODING")
+    }
+    assert sorted(env) == [
+        "GH_CONFIG_DIR", "GH_NO_UPDATE_NOTIFIER", "GH_PROMPT_DISABLED", "GH_TOKEN", "HOME",
+        "NO_COLOR", "PATH", "XDG_CONFIG_HOME",
+    ]  # fmt: skip
+    assert env["HOME"] != str(Path.home()) and env["GH_CONFIG_DIR"].startswith(env["HOME"])
+    assert env["PATH"].split(":")[0] == str(Path(fake_gh).parent)
+
+
+def test_gh_output_never_carries_the_token(fake_gh: str) -> None:
+    out = gp.run_gh(["leak"], "", TOKEN, "", fake_gh)
+    assert TOKEN not in out["stdout"] + out["stderr"]
+    assert "token=***" in out["stderr"]
+    assert gp.run_gh(["fail"], "", TOKEN, "", fake_gh)["exit_code"] == 3
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["auth", "token"], ["--help", "auth", "status"], ["extension", "install", "x/y"],
+        ["ext", "list"], ["alias", "set", "a", "b"], ["config", "get", "x"], ["codespace", "ssh"],
+        ["cs", "list"], ["secret", "list"], ["variable", "set", "X"], ["var", "list"],
+        ["attestation", "verify"], ["ssh-key", "add", "k"], ["gpg-key", "list"],
+        ["auth", "status", "--show-token"], ["pr", "list", "--show-token=true"],
+        ["api", "/user/keys"], ["api", "user/keys/1", "-X", "DELETE"], ["api", "/authorizations"],
+        ["api", "https://api.github.com/applications/1/token"], ["api", "/repos/../user/keys"],
+    ],
+)  # fmt: skip
+def test_gh_refuses_what_reaches_the_token_or_keys(args: list[str], fake_gh: str) -> None:
+    with pytest.raises(ToolError, match="refused"):
+        gp.run_gh(args, "", TOKEN, "", fake_gh)
+
+
+@pytest.mark.parametrize("cwd", ["..", "../other", "/etc", "work/../../x"])
+def test_gh_refuses_a_cwd_outside_the_stage_folder(cwd: str, fake_gh: str, tmp_path: Path) -> None:
+    (tmp_path / "stage" / "work").mkdir(parents=True)
+    with pytest.raises(ToolError, match="outside the stage folder"):
+        gp.run_gh(["status"], cwd, TOKEN, str(tmp_path / "stage"), fake_gh)
 
 
 def test_the_installed_package_starts_over_stdio_with_its_tools(tmp_path: Path) -> None:
@@ -245,4 +343,4 @@ def test_the_installed_package_starts_over_stdio_with_its_tools(tmp_path: Path) 
         folder=str(tmp_path / "packages" / "github" / VERSION),
     )  # fmt: skip
     tools = {t.name for t in McpTransport().list_tools(package, {"GITHUB_TOKEN": "t"})}
-    assert tools == {"check_token", "comment", "create_issue", "github", "open_pr"}
+    assert tools == {"check_token", "gh", "github", "open_pr"}

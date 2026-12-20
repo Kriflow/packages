@@ -1,12 +1,20 @@
-"""reel_fetch with a fake downloader and a fake transcriber, so nothing reaches the network or
-loads a model: the output's frontmatter and sections, the frames ffmpeg cuts (a red second then a
-blue one: the 0.5 s grid plus the cut), the cookies reaching yt-dlp only when set, and a refused
-download's reason in plain words. The real download and Whisper are the README's smoke run."""
+"""reel_fetch with a fake downloader, a fake transcriber and a fake speech engine, so nothing
+reaches the network: the output's frontmatter and sections, the frames ffmpeg cuts (a red second
+then a blue one: the 0.5 s grid plus the cut), the link from the input file, the cookies reaching
+yt-dlp only when set, a refused download's reason in plain words, and the engine asked to
+transcribe (no text, language auto) with its heard words grouped into lines. The real download
+and transcription are the README's smoke run."""
 
+import email
+import email.policy
+import json
 import shutil
 import subprocess
 import sys
+import threading
 import types
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -189,5 +197,90 @@ def test_missing_url_or_output_is_named(tmp_path: Path) -> None:
 def test_the_manifest_reads() -> None:
     manifest = read_manifest(HERE)
     assert "required" not in manifest["params"]  # the link may come from the input file
-    [cookies] = manifest["config"]
+    aligner, cookies = manifest["config"]
+    assert aligner["scope"] == "shared" and aligner["env"] == rf.ALIGN_ENV
+    assert manifest["services"] == [
+        {"name": "aligner", "url": "align_endpoint", "health": "/health"}
+    ]
     assert cookies["secret"] and not cookies["required"] and cookies["env"] == rf.COOKIES_ENV
+
+
+def word(w: str, a: float, b: float) -> dict[str, Any]:
+    return {"word": w, "start_time": a, "end_time": b}
+
+
+def test_heard_words_become_lines_on_pauses_and_at_twelve_words() -> None:
+    heard = [word("Hi", 0.0, 0.3), word("there.", 0.35, 0.8), word("Next", 1.5, 1.7)]
+    heard += [word(f"w{i}", 2.5 + i * 0.2, 2.65 + i * 0.2) for i in range(14)]
+    lines = rf.lines_of(heard)
+    assert lines[0] == (0.0, 0.8, "Hi there.")  # 0.7 s pause: a new line
+    assert lines[1][2].split() == ["Next"]
+    assert len(lines[2][2].split()) == 12 and lines[3][2] == "w12 w13"
+    assert rf.lines_of([]) == []
+
+
+@pytest.fixture
+def engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """A fake speech engine's /v1/align: records the form, answers `answer`."""
+    seen: dict[str, Any] = {"answer": {"timestamps": [], "language": "ne", "heard": [
+        word("नमस्ते", 0.1, 0.6), word("दाइ", 0.7, 1.0)]}}  # fmt: skip
+
+    class Align(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            form = email.message_from_bytes(
+                b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body,
+                policy=email.policy.HTTP,
+            )
+            seen["path"] = self.path
+            seen["form"] = {p.get_param("name", header="content-disposition"): p.get_content()
+                            for p in form.iter_parts()}  # fmt: skip
+            out = json.dumps(seen["answer"]).encode()
+            self.send_response(seen.get("status", 200))
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *_: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Align)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv(rf.ALIGN_ENV, f"http://127.0.0.1:{server.server_port}/")
+    yield seen
+    server.shutdown()
+
+
+@needs_ffmpeg
+def test_the_engine_transcribes_with_no_text_and_language_auto(engine, tmp_path: Path) -> None:
+    _, video = fake_download("", tmp_path, None)
+    with_sound = tmp_path / "sound.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(video), "-f", "lavfi", "-i", "sine=d=2.2",
+         "-shortest", str(with_sound)],
+        check=True,
+    )  # fmt: skip
+    language, lines = rf.transcribe(with_sound)
+    assert engine["path"] == "/v1/align"
+    assert engine["form"]["text"] == "" and engine["form"]["language"] == "auto"
+    assert engine["form"]["file"][:4] == b"RIFF"  # 16 kHz mono WAV
+    assert language == "ne" and lines == [(0.1, 1.0, "नमस्ते दाइ")]
+    assert rf.transcribe(video) == ("", [])  # no sound track: nothing to ask
+
+
+@needs_ffmpeg
+def test_an_engine_too_old_or_missing_is_named(engine, monkeypatch, tmp_path: Path) -> None:
+    _, video = fake_download("", tmp_path, None)
+    sound = tmp_path / "s.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", str(sound)], check=True
+    )
+    engine["answer"] = {"timestamps": [], "heard": []}  # before speech 1.6.0: no language
+    with pytest.raises(ToolError, match="before speech 1.6.0"):
+        rf.transcribe(sound)
+    engine["status"], engine["answer"] = 422, {"detail": "text missing"}
+    with pytest.raises(ToolError, match="answered 422"):
+        rf.transcribe(sound)
+    monkeypatch.delenv(rf.ALIGN_ENV)
+    with pytest.raises(ToolError, match="ALIGN_ENDPOINT"):
+        rf.transcribe(sound)

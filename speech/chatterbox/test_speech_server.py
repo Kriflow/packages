@@ -305,3 +305,47 @@ def test_forced_align_times_the_text_itself_in_the_language_asked(
         {"word": "नेपाल", "start_time": 0.1, "end_time": 0.5, "probability": 0.5},
         {"word": "जा", "start_time": 0.6, "end_time": 0.9, "probability": 0.1},
     ]
+
+
+def test_align_with_no_text_and_language_auto_transcribes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """reel_fetch's way: Whisper detects the language and the answer is what it heard."""
+    asked: list[Any] = []
+
+    class Detects(Asr):
+        def transcribe(self, *a: Any, **kw: Any) -> tuple[list[Any], Any]:
+            asked.append(kw["language"])
+            segments, info = super().transcribe(*a, **kw)
+            info.language = "hi"
+            return segments, info
+
+    monkeypatch.setitem(server.models, "asr", Detects())
+    r = TestClient(server.app).post(
+        "/v1/align", data={"text": "", "language": "auto"}, files={"file": ("t.wav", clip())}
+    )
+    assert r.status_code == 200, r.text
+    assert asked == [None]
+    assert r.json() == {
+        "timestamps": [],
+        "heard": [
+            {"word": "Who", "start_time": 0.0, "end_time": 0.4},
+            {"word": "sleeps?", "start_time": 0.4, "end_time": 0.9},
+        ],
+        "language": "hi",
+    }
+
+
+def test_align_says_the_language_asked_and_forced_needs_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(server.models, "asr", Asr())
+    client = TestClient(server.app)
+    r = client.post(
+        "/v1/align", data={"text": "Who", "language": "ne"}, files={"file": ("t.wav", clip())}
+    )
+    assert r.status_code == 200 and r.json()["language"] == "ne"
+    for data in (
+        {"text": "", "forced": "true"},
+        {"text": "Who", "forced": "true", "language": "auto"},
+    ):
+        r = client.post("/v1/align", data=data, files={"file": ("t.wav", clip())})
+        assert r.status_code == 400, data

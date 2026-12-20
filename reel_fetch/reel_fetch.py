@@ -1,33 +1,35 @@
 """The reel_fetch connector: a stdio MCP server whose one tool, `reel_fetch`, takes a reel or short
-link (YouTube, Facebook, Instagram), downloads the video with yt-dlp, transcribes it with
-faster-whisper (model small, CPU, int8, language detected) and cuts its frames with ffmpeg: one
+link (YouTube, Facebook, Instagram), downloads the video with yt-dlp, transcribes it with the
+speech package's engine (its Whisper, `/v1/align` with no text and language auto, which detects
+the language) and cuts its frames with ffmpeg: one
 every 0.5 s plus each scene change, as `frames/NNN.jpg` beside the output and a labelled contact
 sheet `frames.png`. The output (`reel.md`) is YAML frontmatter (the video's facts) and two
 sections, Transcript and Frames. The link comes from the stage's input file (link.md), its
 frontmatter's `url`, or from params.url, which wins when given.
 
 It is a Connector Package (ADR 0019): `kriflow-connector.toml` beside it is everything Kriflow
-knows of it. Its one Setup field, an optional Netscape cookies.txt, arrives as
-`REEL_FETCH_COOKIES` and goes to yt-dlp only when set. The install step fetches the Whisper model
-into `models/small` (`python reel_fetch.py --fetch-model`), so a run downloads no model.
+knows of it. Its Setup: `ALIGN_ENDPOINT`, the engine's URL, shared with the eleven package, and an
+optional Netscape cookies.txt as `REEL_FETCH_COOKIES`, given to yt-dlp only when set.
 """
 
 import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
+import urllib.error
+import urllib.request
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import numpy
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-HERE = Path(__file__).parent
-MODEL = HERE / "models" / "small"
+ALIGN_ENV = "ALIGN_ENDPOINT"
+LINE_GAP = 0.6  # seconds of silence between heard words that start a new transcript line
+LINE_WORDS = 12  # at most this many words a line
 COOKIES_ENV = "REEL_FETCH_COOKIES"
 STEP = 0.5  # seconds between grid frames
 SCENE = 0.3  # ffmpeg's scene score above which a frame is a scene change
@@ -92,27 +94,67 @@ def download(url: str, folder: Path, cookies: str | None) -> tuple[dict[str, Any
     return info, path
 
 
-def transcribe(video: Path) -> tuple[str, list[tuple[float, float, str]]]:
-    """The detected language and each segment (start, end, text)."""
-    from faster_whisper import WhisperModel
+def _form(fields: dict[str, str], wav: bytes) -> tuple[bytes, str]:
+    """A multipart form of `fields` and `wav` as `file`: (body, content type)."""
+    edge = uuid.uuid4().hex
+    parts = [
+        f'--{edge}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+        for k, v in fields.items()
+    ]
+    head = f'--{edge}\r\nContent-Disposition: form-data; name="file"; filename="reel.wav"\r\n'
+    parts.append(head.encode() + b"Content-Type: audio/wav\r\n\r\n" + wav + b"\r\n")
+    return b"".join(parts) + f"--{edge}--\r\n".encode(), f"multipart/form-data; boundary={edge}"
 
-    if not (MODEL / "model.bin").is_file():
-        raise ToolError(f"the Whisper model is missing from {MODEL}: reinstall the package")
-    # ffmpeg decodes the audio (16 kHz mono float), not PyAV: newer PyAV drops an argument
-    # faster-whisper 1.2.1 passes it.
-    pcm = subprocess.run(
+
+def lines_of(heard: list[dict[str, Any]]) -> list[tuple[float, float, str]]:
+    """Heard words as transcript lines (start, end, text): a new line after a pause over
+    LINE_GAP seconds or at LINE_WORDS words."""
+    out: list[list[dict[str, Any]]] = []
+    for w in heard:
+        if out and w["start_time"] - out[-1][-1]["end_time"] <= LINE_GAP:
+            if len(out[-1]) < LINE_WORDS:
+                out[-1].append(w)
+                continue
+        out.append([w])
+    return [
+        (ws[0]["start_time"], ws[-1]["end_time"], " ".join(w["word"] for w in ws)) for ws in out
+    ]
+
+
+def transcribe(video: Path) -> tuple[str, list[tuple[float, float, str]]]:
+    """The detected language and the timed lines, from the speech engine's Whisper."""
+    endpoint = os.environ.get(ALIGN_ENV, "").strip()
+    if not endpoint:
+        raise ToolError(
+            f"no speech engine to transcribe with: set Aligner ({ALIGN_ENV}) on this package's"
+            " Setup, a speech engine's URL such as http://chatterbox-gpu:8881"
+        )
+    wav = subprocess.run(
         ["ffmpeg", "-nostdin", "-v", "error", "-i", str(video), "-vn", "-ac", "1", "-ar", "16000",
-         "-f", "f32le", "-"],
+         "-c:a", "pcm_s16le", "-f", "wav", "-"],
         capture_output=True,
     )  # fmt: skip
-    if pcm.returncode != 0:
-        raise ToolError(f"ffmpeg could not read the audio: {pcm.stderr.decode()[-500:]}")
-    audio = numpy.frombuffer(pcm.stdout, numpy.float32)
-    if not audio.size:
-        return "", []  # no sound track
-    model = WhisperModel(str(MODEL), device="cpu", compute_type="int8")
-    segments, info = model.transcribe(audio, vad_filter=True)
-    return info.language, [(s.start, s.end, s.text.strip()) for s in segments]
+    if wav.returncode != 0:
+        if b"does not contain any stream" in wav.stderr or b"matches no streams" in wav.stderr:
+            return "", []  # no sound track
+        raise ToolError(f"ffmpeg could not read the audio: {wav.stderr.decode()[-500:]}")
+    body, kind = _form({"text": "", "language": "auto"}, wav.stdout)
+    url = f"{endpoint.rstrip('/')}/v1/align"
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": kind}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=900) as r:
+            answer = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        said = e.read()[:300].decode(errors="replace")
+        raise ToolError(f"the speech engine at {endpoint} answered {e.code}: {said}") from None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise ToolError(f"the speech engine at {endpoint} cannot be reached: {e}") from None
+    if "language" not in answer or answer.get("heard") is None:
+        raise ToolError(
+            f"the speech engine at {endpoint} cannot transcribe (one before speech 1.6.0?):"
+            " rebuild it from the speech package"
+        )
+    return answer["language"] or "", lines_of(answer["heard"])
 
 
 def cut_frames(video: Path, folder: Path) -> list[tuple[str, float]]:
@@ -264,21 +306,5 @@ def url_from(path: str) -> str:
     return found.group(1).strip("\"'") if found else ""
 
 
-def fetch_model() -> None:
-    """The install step's second half: the Whisper model into models/small, over plain HTTPS
-    checked against certifi's roots: on macOS both hf_xet and httpx2's default (truststore) ask
-    the system's trust service, which the sandbox refuses (OSStatus -26276)."""
-    import certifi
-
-    os.environ["HF_HUB_DISABLE_XET"] = "1"
-    os.environ.setdefault("SSL_CERT_FILE", certifi.where())
-    from faster_whisper.utils import download_model
-
-    download_model("small", output_dir=str(MODEL))
-
-
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--fetch-model"]:
-        fetch_model()
-    else:
-        mcp.run("stdio")
+    mcp.run("stdio")

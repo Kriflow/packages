@@ -13,7 +13,9 @@ POST /v1/align         form fields `file` (audio) and `text`: {"timestamps": [{"
                        code as ne (default en). `forced` true times the text itself by forced
                        alignment instead (a clip under 30 s): each timestamp then has
                        `probability`, Whisper's mean token probability for the word (under about
-                       0.15 it was most likely not said), and `heard` is null
+                       0.15 it was most likely not said), and `heard` is null. `language`
+                       auto lets Whisper detect it; every answer says the `language`. An empty
+                       `text` (not forced) is transcription: `timestamps` [] and `heard`
 POST /unload           drops both Chatterbox models now, as an idle unload does: the speech
                        connector asks before it lets the gpu Slot go, so a render holding it next
                        gets the GPU memory (Kriflow/kriflow#515). {"unloaded": bool}; a take in
@@ -317,8 +319,10 @@ def _stamps(words: list[tuple[str, float, float]]) -> list[dict[str, Any]]:
 
 @app.post("/v1/align")
 def align(
-    file: UploadFile, text: str = Form(), language: str = Form("en"), forced: bool = Form(False)
+    file: UploadFile, text: str = Form(""), language: str = Form("en"), forced: bool = Form(False)
 ) -> dict[str, Any]:
+    if forced and (not text.strip() or language == "auto"):
+        raise HTTPException(400, "forced alignment needs the text and its language")
     y = decode(file.file)
     if forced:
         with asr_lock:
@@ -326,9 +330,13 @@ def align(
         times = join_pieces(text.split(), [(w.strip(), a, b, p) for w, a, b, p in pieces])
         times = snap_onsets(times, y)
         stamps = [{**_stamps([(w, a, b)])[0], "probability": p} for w, a, b, p in times]
-        return {"timestamps": stamps, "heard": None}
+        return {"timestamps": stamps, "heard": None, "language": language}
+    asked = None if language == "auto" else language  # None: Whisper detects it
     with asr_lock:
-        segments, info = models["asr"].transcribe(y, word_timestamps=True, language=language)
+        segments, info = models["asr"].transcribe(y, word_timestamps=True, language=asked)
         heard = [(w.word.strip(), w.start, w.end) for s in segments for w in s.words or []]
+    found = getattr(info, "language", None) or asked
+    if not text.strip():  # transcription: only what was heard
+        return {"timestamps": [], "heard": _stamps(heard), "language": found}
     times = snap_onsets(match_words(text, heard, info.duration), y)
-    return {"timestamps": _stamps(times), "heard": _stamps(heard)}
+    return {"timestamps": _stamps(times), "heard": _stamps(heard), "language": found}

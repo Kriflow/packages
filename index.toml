@@ -50,6 +50,22 @@ permissions = [
 ]
 
 [[packages]]
+name = "chada2d_build"
+description = "Builds a Chada Tatwa episode with chada2d in a sandboxed coding session over its voice track, checked with stills and contact sheets, then renders, watermarks and sends it to the Chada app."
+git = "https://github.com/Kriflow/packages.git"
+subfolder = "chada2d_build"
+ref = "chada2d_build-v1.0.0"
+contract = 3
+permissions = [
+  "install_network: registry.npmjs.org",
+  "install_network: pypi.org",
+  "install_network: files.pythonhosted.org",
+  "resources: chada_render",
+  "owned_folders: chada_drafts",
+  "capabilities: build_session",
+]
+
+[[packages]]
 name = "eleven"
 description = "Voices a cast's lines with ElevenLabs, designed voices and a world's saved ones, quoting the characters before any spend, then lays one voice track and times its words with a speech engine's Whisper."
 git = "https://github.com/Kriflow/packages.git"

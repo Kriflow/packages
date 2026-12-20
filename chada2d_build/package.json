@@ -1,0 +1,10 @@
+{
+  "name": "chada2d_build",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "chada2d": "file:./chada2d",
+    "@modelcontextprotocol/sdk": "1.25.1",
+    "zod": "3.25.76"
+  }
+}

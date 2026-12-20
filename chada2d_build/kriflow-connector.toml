@@ -1,0 +1,93 @@
+# The chada2d build connector (README.md beside this file): a Build Session writes a Chada Tatwa episode for
+# chada2d from the run's episode folder, then its own render tool builds, watermarks and hands it on.
+# Off until a world enables it.
+name = "chada2d_build"
+version = "1.0.0"
+contract = 3
+label = "chada2d build"
+about = "Builds a Chada Tatwa episode with chada2d in a sandboxed coding session: beats, sets, sounds and captions over the voice track, checked with stills and contact sheets, then rendered, watermarked and sent to the Chada app."
+kind = "stage"
+icon = "icon.svg"
+stage_types = ["connector"]
+enable_by_default = false
+
+planner_notes = "A Chada episode's picture, sound and finish, after its voice track exists. Inputs, in this order: script.rpy, breakdown.md, episode.json, build.sh, SOURCE.md, voice.json, timings.json (eleven_assemble's; its voice wav, lines and words sit beside it), pr.md, and on a send-back notes.md (the owner's open notes from the Chada app, with times). Output posted-phone.mp4 (watermarked phone cut); beside it posted.mp4, cuts.json, sound-sheet.json, licences.md and episode.zip (the episode folder for github's open_pr). Lend it github in params.tools so the session can open a chada2d issue when the episode needs an engine change; the stage then fails naming the issue."
+
+runtime = "bun"
+# chada2d at the pinned release, bundled by bundle.sh (the repo is private), checked here; then the mixer's Python with numpy as chada2d's
+# mix.py pins it, so a render needs no network (mixpy).
+install = ["sh", "-c", "test \"$(cat chada2d/.release 2>/dev/null)\" = f3f815ca3cc5698d27eb3ad05fd05fbfd507f9d0 || { echo chada2d is not bundled at the pinned release: run bundle.sh first, README Install; exit 1; }; bun install --frozen-lockfile && uv venv -q .mix && uv pip install -q --python .mix/bin/python numpy==2.2.6"]
+command = ["bun", "server.ts"]
+
+capabilities = ["build_session"]
+
+[permissions]
+install_network = ["pypi.org", "files.pythonhosted.org"]
+# One Chada render at a time on the install (a render peaks near 21 GB).
+resources = ["chada_render"]
+
+# Where the render leaves each draft for the Chada app to take in (README, The draft).
+[[owned_folders]]
+folder = "chada_drafts"
+label = "Chada drafts"
+about = "Each rendered draft, a folder the Chada app takes in: video.mp4, doc.json, voice.m4a, add.json."
+
+[build_session]
+system = "system.md"
+brief = "brief.md"
+starter = "starter"
+output = "posted-phone.mp4"
+tool = "chada2d_render"
+tools = ["check", "stills", "sheet"]
+arguments = { project = "$folder", soundlib = "$soundlib", min_free_gb = "$min_free_gb", draft = "$draft" }
+
+[build_session.notes]
+"timings.json" = "voice.md"
+"notes.md" = "notes.md"
+
+[params]
+type = "object"
+[params.properties.brief]
+type = "string"
+description = "free text for the builder"
+[params.properties.model]
+type = "string"
+[params.properties.max_turns]
+type = "integer"
+default = 200
+[params.properties.minutes]
+type = "integer"
+default = 120
+description = "the session's time limit in minutes; the render after it has none"
+[params.properties.soundlib]
+type = "string"
+default = "soundlib"
+description = "the world's assets folder holding the Chada Soundlib store (soundlib.db, audio/)"
+[params.properties.min_free_gb]
+type = "number"
+default = 22
+description = "free memory the render waits for before it starts"
+[params.properties.draft]
+type = "boolean"
+default = true
+description = "send the draft to the Chada app"
+[params.properties.tools]
+type = "array"
+items = { type = "string" }
+description = "packages lent to the session, as github"
+
+[[inputs]]
+description = "script.rpy, then breakdown.md, episode.json, build.sh, SOURCE.md, voice.json, timings.json, pr.md, notes.md"
+media_type = "text/plain"
+
+[[outputs]]
+description = "the watermarked phone cut, posted-phone.mp4"
+media_type = "video/mp4"
+
+[[config]]
+key = "workers"
+label = "Render workers"
+type = "string"
+pattern = "[1-9][0-9]*"
+env = "CHADA2D_WORKERS"
+help = "chada2d's parallel render workers; 8 on the box."

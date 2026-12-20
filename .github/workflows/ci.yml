@@ -57,7 +57,11 @@ jobs:
       # The connector sandbox's launcher and the OS sandbox it runs in, as in the core's CI.
       - run: pnpm install --frozen-lockfile
       - run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat ripgrep
+          # A third-party list the image carries may fail to refresh (packages.microsoft.com
+          # answered 403 on 2026-12-20, and `update && install` then skipped the install without
+          # failing the step); Ubuntu's own lists still refresh, and a missing tool fails here.
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq bubblewrap socat ripgrep
           sudo tools/allow-bwrap-userns.sh
       - run: uv run ruff check pkgs && uv run ruff format --check pkgs
       - name: Which packages

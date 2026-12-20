@@ -220,7 +220,7 @@ name = "speech"
 description = "Voices a script, one take per scene, with word timings and cut points. Needs a speech engine (its README, Speech engines)."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "speech"
-ref = "speech-v1.5.1"
+ref = "speech-v1.6.0"
 contract = 3
 permissions = [
   "install_network: pypi.org",
@@ -267,10 +267,10 @@ permissions = [
 
 [[packages]]
 name = "reel_fetch"
-description = "Downloads a YouTube, Facebook or Instagram reel or short, transcribes it with Whisper and cuts its frames, writing reel.md with the frames beside it."
+description = "Downloads a YouTube, Facebook or Instagram reel or short, transcribes it with a speech engine's Whisper and cuts its frames, writing reel.md with the frames beside it."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "reel_fetch"
-ref = "reel_fetch-v1.0.0"
+ref = "reel_fetch-v1.1.0"
 contract = 3
 permissions = [
   "network: youtube.com",
@@ -286,7 +286,6 @@ permissions = [
   "network: *.cdninstagram.com",
   "install_network: pypi.org",
   "install_network: files.pythonhosted.org",
-  "install_network: huggingface.co",
-  "install_network: *.hf.co",
+  "services: aligner",
   "credentials: REEL_FETCH_COOKIES",
 ]

@@ -1,19 +1,18 @@
 # The reel_fetch connector (README.md beside this file): downloads a reel or short, transcribes it
 # and cuts its frames, for a later stage to read. Off until a world enables it.
 name = "reel_fetch"
-version = "1.0.0"
+version = "1.1.0"
 contract = 3
 label = "Reel fetch"
-about = "Downloads a YouTube, Facebook or Instagram reel or short, transcribes it with Whisper and cuts its frames, writing reel.md with the frames beside it."
+about = "Downloads a YouTube, Facebook or Instagram reel or short, transcribes it with a speech engine's Whisper and cuts its frames, writing reel.md with the frames beside it."
 kind = "stage"
 stage_types = ["connector"]
 enable_by_default = false
 
-planner_notes = "A connector stage with input link.md (the reel or short's link as `url` in its frontmatter; params.url, when given, wins) and output reel.md. It writes reel.md (frontmatter: url, platform, video_id, title, uploader, duration, view_count, like_count, language; sections Transcript, timed lines, and Frames), the frames as frames/NNN.jpg (every 0.5 s plus scene changes) and a labelled contact sheet frames.png beside it. A refused download fails the stage with the site's reason."
+planner_notes = "Needs the Aligner Setting (a speech engine). A connector stage with input link.md (the reel or short's link as `url` in its frontmatter; params.url, when given, wins) and output reel.md. It writes reel.md (frontmatter: url, platform, video_id, title, uploader, duration, view_count, like_count, language; sections Transcript, timed lines, and Frames), the frames as frames/NNN.jpg (every 0.5 s plus scene changes) and a labelled contact sheet frames.png beside it. A refused download fails the stage with the site's reason."
 
 runtime = "uv"
-# The Whisper model goes into models/small of the version's folder, so a run downloads none.
-install = ["sh", "-c", "uv sync --frozen --no-dev && .venv/bin/python reel_fetch.py --fetch-model"]
+install = ["uv", "sync", "--frozen", "--no-dev"]
 command = [".venv/bin/python", "reel_fetch.py"]
 
 [params]
@@ -34,6 +33,15 @@ media_type = "text/markdown"
 [setup]
 help_url = "https://github.com/Kriflow/packages/tree/main/reel_fetch#setup"
 
+# The speech package's engine, whose Whisper transcribes (README, Setup), as eleven's Aligner.
+[[config]]
+key = "align_endpoint"
+label = "Aligner"
+type = "string"
+scope = "shared"
+env = "ALIGN_ENDPOINT"
+help = "A speech engine's URL (the speech package's Chatterbox engine, 1.6.0 or later) whose Whisper transcribes the reel, as http://chatterbox-gpu:8881 in Docker beside the speech compose file, or http://localhost:8881."
+
 [[config]]
 key = "cookies"
 label = "Cookies file"
@@ -44,8 +52,14 @@ scope = "shared"
 env = "REEL_FETCH_COOKIES"
 help = "Optional: a Netscape cookies.txt of a signed-in browser, pasted whole, for a site that refuses without a login. Leave empty until one does."
 
-# Its sandbox (ADR 0021): the video sites and their CDNs. The install step reaches PyPI and
-# Hugging Face, for the Whisper model. ffmpeg comes from the host's PATH.
+# The Connectors page shows whether the Aligner answers /health.
+[[services]]
+name = "aligner"
+url = "align_endpoint"
+health = "/health"
+
+# Its sandbox (ADR 0021): the video sites and their CDNs, and the Aligner. ffmpeg comes from the
+# host's PATH.
 [permissions]
 network = [
   "youtube.com",
@@ -60,4 +74,4 @@ network = [
   "*.instagram.com",
   "*.cdninstagram.com",
 ]
-install_network = ["huggingface.co", "*.hf.co"]
+services = ["aligner"]

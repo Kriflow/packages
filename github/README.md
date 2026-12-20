@@ -68,8 +68,8 @@ runs a `gh` found on PATH.
 Commits the stage's `inputs`, each as `<folder>/<its file name>` (files ending `.sh` as
 executable), in one commit, with the title as its message, on a new `branch` on top of `base`
 (main), then opens a pull request. Params `repo` (`owner/name`, any repository the token
-reaches), `branch`, `folder`, `title`, `body`, `base`, `vars`. Output `pr.md`: frontmatter
-`number`, `url`, `branch`. The body gets a last line naming the Kriflow run (and its world).
+reaches), `branch`, `folder`, `title`, `body`, `base`, `vars`, `update`. Output `pr.md`:
+frontmatter `number`, `url`, `branch`. The body gets a last line naming the Kriflow run (and its world).
 
 `branch`, `folder`, `title` and `body` may hold `{name}` placeholders, filled from the
 frontmatter of the input whose file name `vars` gives (flat `key: value` lines). A name that
@@ -80,6 +80,20 @@ with the same file name, a `folder` that already exists on `base`, and a `branch
 with other commits. A retry is safe: an open pull request from the branch is returned as it is,
 and a branch whose only commit holds the same files gets its pull request opened. Only the named
 input files are committed, not folders beside them.
+
+**A `.zip` input** is unpacked under `folder`, keeping its subfolders (`episode.zip` holding
+`beats/b1.json` becomes `<folder>/beats/b1.json`); entries ending `.sh` or with an executable bit
+are executable. Refused, writing nothing: an entry that is absolute or climbs out with `..`, a
+link or any other non-regular file, a file over 100 MB (GitHub's limit) and over 200 MB in all
+(flat inputs count too). Binary files (a `.wav`) go up as base64 blobs like any other.
+
+**`update: true`** adds one commit, with the title as its message, to a `branch` that already
+has an open pull request (one open_pr made, or any other): afterwards `<folder>/` holds exactly
+the inputs, so files under it that are not among them are deleted in that commit; files outside
+the folder are untouched. Nothing is commented; `pr.md` names the same pull request. A retry whose
+files the branch already holds commits nothing. A branch without an open pull request is refused;
+a branch that does not exist yet is made as without `update`. Without `update` everything above
+holds as it was.
 
 ```yaml
 - connector: handoff
@@ -94,6 +108,19 @@ input files are committed, not folders beside them.
     folder: "episodes/{slug}"
     title: "{title} (reel)"
     body: "From {url}"
+
+- connector: episode-to-pr       # later: the built episode folder, on the same pull request
+  calls: github
+  inputs: [SOURCE.md, episode.zip]
+  output: pr-build.md
+  params:
+    tool: open_pr
+    repo: owner/episodes
+    vars: SOURCE.md
+    branch: "reel/{slug}"
+    folder: "episodes/{slug}"
+    title: "{title}: built episode"
+    update: true
 ```
 
 ## Tests

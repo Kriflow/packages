@@ -3,6 +3,7 @@ pulls endpoints from an in-memory repository, so the commit, branch and pull req
 without a network. Then the package installed through the real install path and started over
 stdio MCP, as the core runs it."""
 
+import base64
 import hashlib
 import json
 import shutil
@@ -83,16 +84,24 @@ class FakeGitHub:
             return httpx.Response(200 if found else 404, json=[] if found else {})
         if path == "/git/blobs":
             return httpx.Response(201, json={"sha": sha(body["content"])})
+        if get and path.startswith("/git/trees/"):
+            tree = self.trees[path.removeprefix("/git/trees/")]
+            entries = [{"path": p, "type": "blob", "sha": v.split()[0]} for p, v in tree.items()]
+            return httpx.Response(200, json={"tree": entries, "truncated": False})
         if path == "/git/trees":
             tree = {
                 **self.trees[body["base_tree"]],
                 **{e["path"]: f"{e['sha']} {e['mode']}" for e in body["tree"]},
             }
+            tree = {p: v for p, v in tree.items() if not v.startswith("None ")}
             self.trees[key := sha(tree)] = tree
             return httpx.Response(201, json={"sha": key})
         if path == "/git/commits":
             self.commits[key := sha(body, len(self.commits))] = body
             return httpx.Response(201, json={"sha": key})
+        if request.method == "PATCH" and path.startswith("/git/refs/heads/"):
+            self.refs[path.removeprefix("/git/refs/heads/")] = body["sha"]
+            return httpx.Response(200, json={})
         if path == "/git/refs":
             self.refs[body["ref"].removeprefix("refs/heads/")] = body["sha"]
             return httpx.Response(201, json={})
@@ -253,6 +262,131 @@ def test_an_unknown_placeholder_fails_before_any_write(
             title="{title}", body="take {take}", vars="SOURCE.md",
         )  # fmt: skip
     assert gh.writes == []
+
+
+# zips and update
+
+
+def zipped(tmp_path: Path, entries: dict[str, bytes], name: str = "episode.zip") -> str:
+    import zipfile
+
+    path = tmp_path / name
+    with zipfile.ZipFile(path, "w") as z:
+        for entry, data in entries.items():
+            z.writestr(entry, data)
+    return str(path)
+
+
+def tree_of(gh: FakeGitHub, branch: str = "reel/cat") -> dict[str, str]:
+    return gh.trees[gh.commits[gh.refs[branch]]["tree"]]
+
+
+def test_a_zip_unpacks_under_the_folder_with_its_subfolders(
+    inputs: list[str], tmp_path: Path
+) -> None:
+    wav = bytes(range(256)) * 4  # binary, not UTF-8
+    z = zipped(tmp_path, {"beats/b1.json": b"{}", "voice/n1.wav": wav, "build.sh": b"#!/bin/sh"})
+    gh = FakeGitHub()
+    run(gh, [inputs[0], z])
+    tree = tree_of(gh)
+    assert sorted(tree) == [
+        "README.md",
+        "episodes/cat/beats/b1.json",
+        "episodes/cat/build.sh",
+        "episodes/cat/script.rpy",
+        "episodes/cat/voice/n1.wav",
+    ]
+    assert tree["episodes/cat/voice/n1.wav"].startswith(sha(base64.b64encode(wav).decode()))
+    assert tree["episodes/cat/build.sh"].endswith(" 100755")
+
+
+@pytest.mark.parametrize("entry", ["../x.txt", "a/../../x.txt", "/abs.txt"])
+def test_a_zip_entry_escaping_the_folder_is_refused(tmp_path: Path, entry: str) -> None:
+    gh = FakeGitHub()
+    with pytest.raises(ToolError, match="escapes|outside"):
+        run(gh, [zipped(tmp_path, {entry: b"x"})])
+    assert gh.writes == []
+
+
+def test_a_zip_link_is_refused(tmp_path: Path) -> None:
+    import zipfile
+
+    path = tmp_path / "e.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        info = zipfile.ZipInfo("link")
+        info.external_attr = (0o120777) << 16
+        z.writestr(info, "/etc/passwd")
+    gh = FakeGitHub()
+    with pytest.raises(ToolError, match="not a regular file"):
+        run(gh, [str(path)])
+    assert gh.writes == []
+
+
+def test_size_caps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gp, "FILE_MAX", 10)
+    monkeypatch.setattr(gp, "TOTAL_MAX", 15)
+    gh = FakeGitHub()
+    with pytest.raises(ToolError, match="GitHub's file limit"):
+        run(gh, [zipped(tmp_path, {"big.bin": b"x" * 11})])
+    with pytest.raises(ToolError, match="in all"):
+        run(gh, [zipped(tmp_path, {"a.bin": b"x" * 8, "b/c.bin": b"x" * 8})])
+    (tmp_path / "flat.bin").write_bytes(b"x" * 11)
+    with pytest.raises(ToolError, match="GitHub's file limit"):
+        run(gh, [str(tmp_path / "flat.bin")])
+    assert gh.writes == []
+
+
+def update(gh: FakeGitHub, paths: list[str]) -> dict[str, Any]:
+    with gh.client() as http:
+        return gp.open_pr(
+            http, REPO, "main", "reel/cat", "episodes/cat", "Build", "b", paths, update=True
+        )
+
+
+def test_update_adds_one_commit_replacing_the_folder_on_the_same_pull_request(
+    inputs: list[str], tmp_path: Path
+) -> None:
+    gh = FakeGitHub()
+    first = run(gh, inputs)  # script.rpy, episode.json
+    before = gh.refs["reel/cat"]
+    z = zipped(tmp_path, {"script.rpy": b"label start:\n", "beats/b1.json": b"{}"})
+    assert update(gh, [z]) == first
+    head = gh.commits[gh.refs["reel/cat"]]
+    assert head["parents"] == [before] and head["message"] == "Build"
+    assert sorted(tree_of(gh)) == [
+        "README.md",
+        "episodes/cat/beats/b1.json",
+        "episodes/cat/script.rpy",
+    ]  # episode.json deleted, README.md beside the folder kept
+    assert len(gh.pulls) == 1
+    gh.writes.clear()
+    after = gh.refs["reel/cat"]
+    assert update(gh, [z]) == first  # a retry commits nothing more
+    assert gh.refs["reel/cat"] == after
+    assert not [w for w in gh.writes if w.startswith(("/git/commits", "/git/refs", "/pulls"))]
+
+
+def test_update_without_an_open_pull_request_is_refused(inputs: list[str]) -> None:
+    gh = FakeGitHub()
+    run(gh, inputs)
+    gh.pulls.clear()
+    with pytest.raises(ToolError, match="update needs an open pull request"):
+        update(gh, inputs)
+
+
+def test_update_on_a_new_branch_opens_it_as_before(inputs: list[str]) -> None:
+    gh = FakeGitHub()
+    assert update(gh, inputs)["number"] == 1
+
+
+def test_without_update_a_zip_still_refuses_an_existing_branch(
+    inputs: list[str], tmp_path: Path
+) -> None:
+    gh = FakeGitHub()
+    run(gh, inputs)
+    gh.pulls.clear()
+    with pytest.raises(ToolError, match="with other commits"):
+        run(gh, [zipped(tmp_path, {"x.txt": b"x"})])
 
 
 # gh

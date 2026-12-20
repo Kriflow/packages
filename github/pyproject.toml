@@ -2,7 +2,7 @@
 # syncs these into the installed version's folder (ADR 0026).
 [project]
 name = "kriflow-github"
-version = "2.0.0"
+version = "2.1.0"
 description = "Writes to GitHub from connector stages: pull requests, issues, comments"
 requires-python = ">=3.12"
 license = "MIT"

@@ -66,17 +66,17 @@ permissions = [
 ]
 
 [[packages]]
-name = "github_pr"
-description = "Commits a stage's input files under one folder of a GitHub repository, on a new branch, and opens a pull request."
+name = "github"
+description = "Writes to GitHub from connector stages: opens a pull request with a stage's files, opens an issue, or comments on one."
 git = "https://github.com/Kriflow/packages.git"
-subfolder = "github_pr"
-ref = "github_pr-v1.0.0"
+subfolder = "github"
+ref = "github-v1.0.0"
 contract = 3
 permissions = [
   "network: api.github.com",
   "install_network: pypi.org",
   "install_network: files.pythonhosted.org",
-  "credentials: GITHUB_PR_TOKEN",
+  "credentials: GITHUB_TOKEN",
 ]
 
 [[packages]]

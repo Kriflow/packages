@@ -1,4 +1,4 @@
-"""The github_pr connector against a fake GitHub: httpx's MockTransport answers the git data and
+"""The github connector against a fake GitHub: httpx's MockTransport answers the git data and
 pulls endpoints from an in-memory repository, so the commit, branch and pull request are asserted
 without a network. Then the package installed through the real install path and started over
 stdio MCP, as the core runs it."""
@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-import github_pr as gp
+import github_connector as gp
 import httpx
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
@@ -53,6 +53,12 @@ class FakeGitHub:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.headers["Authorization"] != f"Bearer {self.token}":
             return httpx.Response(401, json={"message": "Bad credentials"})
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"login": "me"})
+        if request.url.path == "/user/repos":
+            return httpx.Response(200, json=[{"full_name": REPO}])
+        if not request.url.path.startswith(f"/repos/{REPO}"):
+            return httpx.Response(404, json={"message": "Not Found"})
         path = request.url.path.removeprefix(f"/repos/{REPO}")
         body = json.loads(request.content) if request.content else {}
         get = request.method == "GET"
@@ -94,6 +100,13 @@ class FakeGitHub:
             pr = {**body, "number": n, "html_url": f"https://github.com/{REPO}/pull/{n}"}
             self.pulls.append(pr)
             return httpx.Response(201, json=pr)
+        if path == "/issues":
+            if any(lb != "bug" for lb in body["labels"]):
+                return httpx.Response(422, json={"message": "Validation Failed"})
+            n = 100 + len(self.writes)
+            return httpx.Response(201, json={"number": n, "html_url": f"https://x/issues/{n}"})
+        if path.endswith("/comments"):
+            return httpx.Response(201, json={"id": 7, "html_url": "https://x/c/7"})
         raise AssertionError(f"unexpected {request.method} {path}")
 
     def client(self, token: str = TOKEN) -> httpx.Client:
@@ -129,7 +142,7 @@ def test_one_commit_on_a_new_branch_and_a_pull_request(inputs: list[str], tmp_pa
     ]
     assert gh.pulls[0]["base"] == "main" and gh.pulls[0]["body"] == "link"
     out = tmp_path / "pr.md"
-    gp.write_output(str(out), REPO, "Cat (reel)", pr)
+    gp.write_output(str(out), pr, "Pull request #1")
     assert out.read_text().startswith(
         f"---\nnumber: 1\nurl: https://github.com/{REPO}/pull/1\nbranch: reel/cat\n---\n"
     )
@@ -181,24 +194,45 @@ def test_a_folder_already_on_base_is_refused(inputs: list[str]) -> None:
 def test_a_bad_token_says_so_without_showing_it(
     inputs: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("GITHUB_PR_TOKEN", TOKEN)
+    monkeypatch.setenv("GITHUB_TOKEN", TOKEN)
     gh = FakeGitHub(token="another")
     with pytest.raises(ToolError, match="401.*Bad credentials.*set a valid one") as e:
         run(gh, inputs)
     assert TOKEN not in str(e.value)
     with gh.client() as http:
-        checked = gp.token_check_with(http, REPO)
+        checked = gp.token_check_with(http)
     assert checked["ok"] is False and "401" in checked["message"]
     with FakeGitHub().client() as http:
-        assert gp.token_check_with(http, REPO) == {
+        assert gp.token_check_with(http) == {
             "ok": True,
-            "message": f"The token reads {REPO} and its pull requests.",
+            "message": f"Signed in as me. Reaches 1 repositories: {REPO}.",
         }
+
+
+def test_an_issue_opens_with_its_labels() -> None:
+    with FakeGitHub().client() as http:
+        made = gp.create_issue_with(http, REPO, "Broken", "steps", ["bug"])
+    assert made == {"number": 101, "url": "https://x/issues/101"}
+
+
+def test_an_issue_with_an_unknown_label_says_what_github_said() -> None:
+    with FakeGitHub().client() as http, pytest.raises(ToolError, match="422.*Validation"):
+        gp.create_issue_with(http, REPO, "Broken", "steps", ["nope"])
+
+
+def test_a_comment_answers_its_id_and_url() -> None:
+    with FakeGitHub().client() as http:
+        assert gp.comment_with(http, REPO, 3, "done") == {"id": 7, "url": "https://x/c/7"}
+
+
+def test_a_comment_on_a_repository_the_token_cannot_see_fails() -> None:
+    with FakeGitHub().client() as http, pytest.raises(ToolError, match="404.*cannot see it"):
+        gp.comment_with(http, "other/repo", 3, "done")
 
 
 def test_the_installed_package_starts_over_stdio_with_its_tools(tmp_path: Path) -> None:
     skip = shutil.ignore_patterns(".venv", "__pycache__")
-    shutil.copytree(HERE, tmp_path / "repo" / "connectors" / "github_pr", ignore=skip)
+    shutil.copytree(HERE, tmp_path / "repo" / "connectors" / "github", ignore=skip)
     with closing(connect(tmp_path / "db.sqlite")) as conn:
         migrate(conn, KERNEL_MIGRATIONS, MIGRATIONS)
     connectors = Connectors(
@@ -207,8 +241,8 @@ def test_the_installed_package_starts_over_stdio_with_its_tools(tmp_path: Path) 
     connectors.packages.repo = tmp_path / "repo"
     connectors.install_defaults()  # installed, though off by default
     package = Connector(
-        "github_pr", "w", "github_pr", "stage", [".venv/bin/python", "github_pr.py"],
-        folder=str(tmp_path / "packages" / "github_pr" / VERSION),
+        "github", "w", "github", "stage", [".venv/bin/python", "github_connector.py"],
+        folder=str(tmp_path / "packages" / "github" / VERSION),
     )  # fmt: skip
-    env = {"GITHUB_PR_TOKEN": "t", "GITHUB_PR_REPO": REPO}
-    assert {t.name for t in McpTransport().list_tools(package, env)} == {"check_token", "github_pr"}
+    tools = {t.name for t in McpTransport().list_tools(package, {"GITHUB_TOKEN": "t"})}
+    assert tools == {"check_token", "comment", "create_issue", "github", "open_pr"}

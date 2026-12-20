@@ -1,14 +1,15 @@
-"""The github_pr connector: a stdio MCP server that commits a connector stage's input files to a
-new branch of a GitHub repository and opens a pull request, over GitHub's REST API only (git
-data API for the blobs, tree, commit and ref, then pulls). No git binary.
+"""The github connector: a stdio MCP server that writes to GitHub from connector stages, over
+its REST API only. No git binary. Every tool takes `repo` (owner/name, any repository the token
+reaches) and writes its output file's frontmatter.
 
-`github_pr` takes the stage's params `repo` (owner/name, else the Setup's), `base` (main),
-`branch`, `folder`, `title` and `body`, and its `input_paths`: each file is committed as
-`<folder>/<its file name>`, in one commit on top of base. It writes `pr.md` (frontmatter number,
-url, branch). A retry is safe: an open pull request from the branch is returned as it is, and a
-branch whose only commit holds the same files gets its pull request. A branch with other commits,
-a folder already on base and any path outside the folder are refused. `check_token` is its Setup
-test. The token arrives as `GITHUB_PR_TOKEN` and is never logged or answered.
+`open_pr` (also `github`, the default tool of a stage calling this package) commits the stage's
+`input_paths`, each as `<folder>/<its file name>`, in one commit on a new `branch` on top of
+`base` (git data API: blobs, a tree, a commit, a ref), then opens a pull request. A retry is
+safe: an open pull request from the branch is returned as it is, and a branch whose only commit
+holds the same files gets its pull request. A branch with other commits, a folder already on
+base and a folder outside the repository are refused. `create_issue` opens an issue, `comment`
+comments on an issue or pull request. `check_token` is its Setup test. The token arrives as
+`GITHUB_TOKEN` and is never logged or answered.
 """
 
 import base64
@@ -25,13 +26,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 API = "https://api.github.com"
 _REPO = re.compile(r"^(?!\.{1,2}/)[\w.-]+/(?!\.{1,2}$)[\w.-]+$")
 
-mcp = MCPServer("github_pr")
+mcp = MCPServer("github")
 
 
 def _token() -> str:
-    token = os.environ.get("GITHUB_PR_TOKEN", "")
+    token = os.environ.get("GITHUB_TOKEN", "")
     if not token:
-        raise ToolError("github_pr needs its token: set it up on the Connectors page")
+        raise ToolError("github needs its token: set it up on the Connectors page")
     return token
 
 
@@ -66,7 +67,7 @@ def _call(http: httpx.Client, method: str, path: str, **kw: Any) -> Any:
     message = f"GitHub answered {r.status_code} to {method} {path}: {said}"
     if hint:
         message += f" ({hint})"
-    token = os.environ.get("GITHUB_PR_TOKEN")
+    token = os.environ.get("GITHUB_TOKEN")
     if token:
         message = message.replace(token, "***")
     raise ToolError(message[:500])
@@ -86,15 +87,15 @@ def files_of(folder: str, input_paths: list[str]) -> dict[str, bytes]:
     for path in input_paths:
         src = Path(path)
         if not src.is_file():
-            raise ToolError(f"github_pr: input {path!r} is no file")
+            raise ToolError(f"github: input {path!r} is no file")
         target = str(PurePosixPath(root) / src.name)
         if not target.startswith(root + "/") or ".." in PurePosixPath(target).parts:
-            raise ToolError(f"github_pr refuses {target!r}: it is outside {root}/")
+            raise ToolError(f"github refuses {target!r}: it is outside {root}/")
         if target in out:
-            raise ToolError(f"github_pr: two inputs are both named {src.name}")
+            raise ToolError(f"github: two inputs are both named {src.name}")
         out[target] = src.read_bytes()
     if not out:
-        raise ToolError("github_pr needs inputs: the files to commit")
+        raise ToolError("github needs inputs: the files to commit")
     return out
 
 
@@ -133,12 +134,11 @@ def open_pr(
     input_paths: list[str],
 ) -> dict[str, Any]:
     """The pull request's number, url and branch, made or found."""
-    if not _REPO.match(repo or ""):
-        raise ToolError(f"github_pr needs params.repo as owner/name, got {repo!r}")
+    _repo(repo)
     if not branch or branch.startswith("-") or ".." in branch or branch == base:
-        raise ToolError(f"github_pr needs a new branch name, got {branch!r}")
+        raise ToolError(f"github needs a new branch name, got {branch!r}")
     if not title.strip():
-        raise ToolError("github_pr needs params.title")
+        raise ToolError("github needs params.title")
     files = files_of(folder, input_paths)
     root = _folder(folder)
     ref = quote(branch, safe="/")
@@ -191,33 +191,60 @@ def open_pr(
     return {"number": pr["number"], "url": pr["html_url"], "branch": branch}
 
 
-def write_output(output_path: str, repo: str, title: str, pr: dict[str, Any]) -> None:
-    if not output_path:
-        return
-    Path(output_path).write_text(
-        f"---\nnumber: {pr['number']}\nurl: {pr['url']}\nbranch: {pr['branch']}\n---\n\n"
-        f"Pull request #{pr['number']} on {repo}: {title}\n"
-    )
-
-
-def token_check_with(http: httpx.Client, repo: str) -> dict[str, Any]:
+def _repo(repo: str) -> str:
     if not _REPO.match(repo or ""):
-        return {"ok": False, "message": f"Repository is owner/name, got {repo!r}"}
+        raise ToolError(f"github needs params.repo as owner/name, got {repo!r}")
+    return repo
+
+
+def write_output(output_path: str, fields: dict[str, Any], line: str) -> None:
+    if output_path:
+        front = "".join(f"{k}: {v}\n" for k, v in fields.items())
+        Path(output_path).write_text(f"---\n{front}---\n\n{line}\n")
+
+
+def create_issue_with(
+    http: httpx.Client, repo: str, title: str, body: str, labels: list[str]
+) -> dict[str, Any]:
+    if not title.strip():
+        raise ToolError("create_issue needs params.title")
+    made = _call(
+        http,
+        "POST",
+        f"/repos/{_repo(repo)}/issues",
+        json={"title": title, "body": body, "labels": labels},
+    )
+    return {"number": made["number"], "url": made["html_url"]}
+
+
+def comment_with(http: httpx.Client, repo: str, number: int, body: str) -> dict[str, Any]:
+    if not number or not body.strip():
+        raise ToolError("comment needs params.number and params.body")
+    made = _call(
+        http, "POST", f"/repos/{_repo(repo)}/issues/{int(number)}/comments", json={"body": body}
+    )
+    return {"id": made["id"], "url": made["html_url"]}
+
+
+def token_check_with(http: httpx.Client) -> dict[str, Any]:
     try:
-        if _call(http, "GET", f"/repos/{repo}") is None:
-            return {"ok": False, "message": f"The token cannot see {repo}."}
-        if _call(http, "GET", f"/repos/{repo}/pulls", params={"per_page": 1}) is None:
-            return {"ok": False, "message": f"The token cannot read {repo}'s pull requests."}
+        user = _call(http, "GET", "/user") or {}
+        repos = _call(http, "GET", "/user/repos", params={"per_page": 100}) or []
     except ToolError as e:
         return {"ok": False, "message": str(e)}
-    return {"ok": True, "message": f"The token reads {repo} and its pull requests."}
+    names = [r["full_name"] for r in repos]
+    who = f"Signed in as {user.get('login')}. " if user.get("login") else ""
+    reach = ", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "")
+    return {"ok": True, "message": f"{who}Reaches {len(names)} repositories: {reach or 'none'}."}
 
 
-@mcp.tool(
-    description="Commit the stage's input files under params.folder on a new params.branch and"
-    " open a pull request into params.base; writes pr.md with its number and url."
+_OPEN_PR = (
+    "Commit the stage's input files under params.folder on a new params.branch and open a pull"
+    " request into params.base; writes pr.md with its number, url and branch."
 )
-def github_pr(
+
+
+def open_pr_tool(
     idempotency_key: str = "",
     output_path: str = "",
     input_path: str = "",
@@ -232,18 +259,60 @@ def github_pr(
     body: str = "",
 ) -> dict[str, Any]:
     del idempotency_key, assets_path, frontmatter
-    repo = repo or os.environ.get("GITHUB_PR_REPO", "")
     paths = input_paths or ([input_path] if input_path else [])
     with _client() as http:
         pr = open_pr(http, repo, base, branch, folder, title, body, paths)
-    write_output(output_path, repo, title, pr)
+    write_output(output_path, pr, f"Pull request #{pr['number']} on {repo}: {title}")
     return {"output": output_path, **pr}
 
 
-@mcp.tool(description="Check the token can read the repository and its pull requests.")
+mcp.add_tool(open_pr_tool, name="open_pr", description=_OPEN_PR)
+mcp.add_tool(open_pr_tool, name="github", description="The default tool: open_pr. " + _OPEN_PR)
+
+
+@mcp.tool(description="Open an issue in params.repo; writes issue.md with its number and url.")
+def create_issue(
+    idempotency_key: str = "",
+    output_path: str = "",
+    input_path: str = "",
+    input_paths: list[str] | None = None,
+    assets_path: str = "",
+    frontmatter: dict[str, Any] | None = None,
+    repo: str = "",
+    title: str = "",
+    body: str = "",
+    labels: list[str] | None = None,
+) -> dict[str, Any]:
+    del idempotency_key, input_path, input_paths, assets_path, frontmatter
+    with _client() as http:
+        issue = create_issue_with(http, repo, title, body, labels or [])
+    write_output(output_path, issue, f"Issue #{issue['number']} on {repo}: {title}")
+    return {"output": output_path, **issue}
+
+
+@mcp.tool(description="Comment on issue or pull request params.number of params.repo.")
+def comment(
+    idempotency_key: str = "",
+    output_path: str = "",
+    input_path: str = "",
+    input_paths: list[str] | None = None,
+    assets_path: str = "",
+    frontmatter: dict[str, Any] | None = None,
+    repo: str = "",
+    number: int = 0,
+    body: str = "",
+) -> dict[str, Any]:
+    del idempotency_key, input_path, input_paths, assets_path, frontmatter
+    with _client() as http:
+        made = comment_with(http, repo, number, body)
+    write_output(output_path, made, f"Commented on #{number} of {repo}.")
+    return {"output": output_path, **made}
+
+
+@mcp.tool(description="Check the token works and list the repositories it reaches.")
 def check_token() -> dict[str, Any]:
     with _client() as http:
-        return token_check_with(http, os.environ.get("GITHUB_PR_REPO", ""))
+        return token_check_with(http)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,73 @@
+# The github connector (README.md beside this file): writes to GitHub from connector stages,
+# over its REST API. Off until a world enables it.
+name = "github"
+version = "1.0.0"
+contract = 3
+label = "GitHub"
+about = "Writes to GitHub from a connector stage: opens a pull request with the stage's files, opens an issue, or comments on one."
+kind = "stage"
+stage_types = ["connector"]
+enable_by_default = false
+
+planner_notes = """Connector stages only; pick the tool with params.tool. open_pr (the default, also called github): inputs are the files, committed as <folder>/<file name> on a new branch; params repo, base (main), branch, folder, title, body; output pr.md. create_issue: params repo, title, body, labels; output issue.md. comment: params repo, number, body; output comment.md."""
+
+runtime = "uv"
+install = ["uv", "sync", "--frozen", "--no-dev"]
+command = [".venv/bin/python", "github_connector.py"]
+
+[params]
+type = "object"
+additionalProperties = false
+required = ["repo"]
+[params.properties.repo]
+type = "string"
+description = "owner/name, any repository the token reaches"
+[params.properties.base]
+type = "string"
+default = "main"
+description = "open_pr: the branch the pull request merges into"
+[params.properties.branch]
+type = "string"
+description = "open_pr: the new branch, as reel/<slug>"
+[params.properties.folder]
+type = "string"
+description = "open_pr: the repository folder the files go under; must not exist on base"
+[params.properties.title]
+type = "string"
+description = "open_pr (also the commit message) and create_issue"
+[params.properties.body]
+type = "string"
+description = "the pull request's description, the issue's or the comment's text"
+[params.properties.labels]
+type = "array"
+items = { type = "string" }
+description = "create_issue: labels, which must exist in the repository"
+[params.properties.number]
+type = "integer"
+minimum = 1
+description = "comment: the issue or pull request to comment on"
+
+[[inputs]]
+description = "open_pr: the files to commit, each as <folder>/<its file name>"
+media_type = "application/octet-stream"
+
+[[outputs]]
+description = "pr.md, issue.md or comment.md: frontmatter number (or id) and url"
+media_type = "text/markdown"
+
+[setup]
+test = "check_token"
+help_url = "https://github.com/Kriflow/packages/tree/main/github#setup"
+
+[[config]]
+key = "token"
+label = "GitHub token"
+type = "string"
+secret = true
+required = true
+env = "GITHUB_TOKEN"
+help = "A fine-grained personal access token for the repositories stages may write to: Contents, Pull requests and Issues, read and write."
+
+# Its sandbox (ADR 0021): GitHub's REST API only.
+[permissions]
+network = ["api.github.com"]

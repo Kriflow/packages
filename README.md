@@ -7,8 +7,9 @@ first-party or not. Formerly `swarmify-connectors`; GitHub redirects the old nam
 ## Layout
 
 ```
-blender_build/  blender_render/  browser/  eleven/  hyperframes_build/  hyperframes_render/  meta/
-remotion_build/  remotion_render/  slack/  sound_bank/  speech/  upload_post/  youtube/
+blender_build/  blender_render/  browser/  eleven/  github/  hyperframes_build/
+hyperframes_render/  meta/  remotion_build/  remotion_render/  slack/  sound_bank/  speech/
+upload_post/  youtube/
 index.toml      the curated index
 tools/          the repository's check tool and test runner
 tests/          tests of the index and the check tool

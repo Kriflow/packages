@@ -1,8 +1,8 @@
 # The reel_fetch connector (README.md beside this file): downloads a reel or short, transcribes it
 # and cuts its frames, for a later stage to read. Off until a world enables it.
 name = "reel_fetch"
-version = "1.2.0"
-contract = 4
+version = "1.3.0"
+contract = 5
 label = "Reel fetch"
 about = "Downloads a YouTube, Facebook or Instagram reel or short, transcribes it with a speech engine's Whisper and cuts its frames, writing reel.md with the frames beside it."
 kind = "stage"
@@ -77,3 +77,8 @@ network = [
   "*.cdninstagram.com",
 ]
 services = ["aligner"]
+
+# Reusing results (package contract 5, Kriflow ADR 0038): the same link fetches once.
+[cache]
+reel_fetch = "pure"
+epoch = "1.2.0"

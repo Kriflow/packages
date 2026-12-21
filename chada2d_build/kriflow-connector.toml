@@ -2,8 +2,8 @@
 # chada2d from the run's episode folder, then its own render tool builds, watermarks and hands it on.
 # Off until a world enables it.
 name = "chada2d_build"
-version = "1.2.2"
-contract = 4
+version = "1.3.0"
+contract = 5
 label = "chada2d build"
 about = "Builds a Chada Tatwa episode with chada2d in a sandboxed coding session: beats, sets, sounds and captions over the voice track, checked with stills and contact sheets, then rendered, watermarked and sent to the Chada app."
 kind = "stage"
@@ -96,3 +96,9 @@ type = "string"
 pattern = "[1-9][0-9]*"
 env = "CHADA2D_WORKERS"
 help = "chada2d's parallel render workers; 8 on the box."
+
+# Package contract 5 (Kriflow ADR 0038): a Build Session made since this version is reused
+# when only the render changes.
+[cache]
+epoch = "1.2.2"
+session_epoch = "1.2.2"

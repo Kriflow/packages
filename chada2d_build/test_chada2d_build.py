@@ -40,7 +40,7 @@ def test_the_install_refuses_a_chada2d_that_is_not_the_pinned_release() -> None:
     commit = pinned.split("COMMIT=")[1].strip()
     assert f'"$(cat chada2d/.release 2>/dev/null)\\" = {commit}'.replace("\\", "") in install
     assert "bun install --frozen-lockfile" in install
-    assert tomllib.loads((HERE / "kriflow-connector.toml").read_text())["version"] == "1.2.2"
+    assert tomllib.loads((HERE / "kriflow-connector.toml").read_text())["version"] == "1.3.0"
 
 
 def test_the_brief_copies_the_inputs_and_the_notes_turn_voice_and_send_back(tmp_path: Path) -> None:

@@ -54,8 +54,8 @@ name = "chada2d_build"
 description = "Builds a Chada Tatwa episode with chada2d in a sandboxed coding session over its voice track, checked with stills and contact sheets, then renders, watermarks and sends it to the Chada app."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "chada2d_build"
-ref = "chada2d_build-v1.2.2"
-contract = 4
+ref = "chada2d_build-v1.3.0"
+contract = 5
 permissions = [
   "install_network: registry.npmjs.org",
   "install_network: pypi.org",
@@ -71,8 +71,8 @@ name = "eleven"
 description = "Voices a cast's lines with ElevenLabs, designed voices and a world's saved ones, quoting the characters before any spend, then lays one voice track and times its words with a speech engine's Whisper."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "eleven"
-ref = "eleven-v1.3.0"
-contract = 3
+ref = "eleven-v1.4.0"
+contract = 5
 permissions = [
   "network: api.elevenlabs.io",
   "install_network: pypi.org",
@@ -87,8 +87,8 @@ name = "github"
 description = "The GitHub CLI (gh) for stages, as far as its token allows, plus open_pr: a stage's files committed under one folder on a new branch, as a pull request."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "github"
-ref = "github-v2.2.2"
-contract = 3
+ref = "github-v2.3.0"
+contract = 5
 permissions = [
   "network: api.github.com",
   "network: github.com",
@@ -237,8 +237,8 @@ name = "speech"
 description = "Voices a script, one take per scene, with word timings and cut points. Needs a speech engine (its README, Speech engines)."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "speech"
-ref = "speech-v1.6.0"
-contract = 3
+ref = "speech-v1.7.0"
+contract = 5
 permissions = [
   "install_network: pypi.org",
   "install_network: files.pythonhosted.org",
@@ -287,8 +287,8 @@ name = "reel_fetch"
 description = "Downloads a YouTube, Facebook or Instagram reel or short, transcribes it with a speech engine's Whisper and cuts its frames, writing reel.md with the frames beside it."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "reel_fetch"
-ref = "reel_fetch-v1.2.0"
-contract = 4
+ref = "reel_fetch-v1.3.0"
+contract = 5
 permissions = [
   "network: youtube.com",
   "network: *.youtube.com",

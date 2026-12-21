@@ -43,6 +43,7 @@ function episode(name: string) {
   const assets = path.join(tmp, name, "assets"); fs.mkdirSync(path.join(assets, "brand"), { recursive: true });
   Bun.spawnSync(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=orange:s=64x64", "-frames:v", "1", path.join(assets, "brand/badge.png")]);
   fs.writeFileSync(path.join(assets, "brand/speakers.json"), JSON.stringify({ "": { N: "Narrator" }, tabij: { W: "Bahini" } }));
+  fs.mkdirSync(path.join(assets, "soundlib")); fs.writeFileSync(path.join(assets, "soundlib/soundlib.db"), "");
   return { dir, assets, output: path.join(tmp, name, "artifacts/posted-phone.mp4") };
 }
 
@@ -89,6 +90,22 @@ test("a folder missing a file the PR keeps is refused as fixable, naming it", ()
   expect(() => S.startRender({ idempotency_key: "s4", output_path: e.output, project: e.dir })).toThrow(/^fixable: the episode folder lacks SOURCE.md/);
 });
 
+test("a render the world's Soundlib store is not readable for is refused up front, starting nothing", () => {
+  const e = episode("nolib");
+  // the core gave no assets_path (run 01MAAYJ1GE4ZEX4MNGPHX4Y3X7 rendered 44 min of session into "missing file soundlib:...")
+  expect(() => S.startRender({ idempotency_key: "s5", output_path: e.output, project: e.dir })).toThrow(/^no world assets folder.*nothing was rendered/);
+  // given, but no store there (or the sandbox hides it)
+  fs.rmSync(path.join(e.assets, "soundlib"), { recursive: true });
+  expect(() => S.startRender({ idempotency_key: "s5", output_path: e.output, project: e.dir, assets_path: e.assets })).toThrow(/^no Soundlib store at .*soundlib\/soundlib\.db/);
+  expect(fs.existsSync(path.join(path.dirname(e.output), ".posted-phone.mp4.job.json"))).toBe(false);
+  // a store under the soundlib param's folder is the one read
+  fs.mkdirSync(path.join(e.assets, "sl2")); fs.writeFileSync(path.join(e.assets, "sl2/soundlib.db"), "");
+  expect(S.noSoundlib(e.assets, "sl2")).toBe("");
+  // the session's looks say it first
+  process.env.KRIFLOW_ASSETS = e.assets;
+  try { expect(S.look(e.dir, ["check"]).text).toMatch(/^WARNING: no Soundlib store at /); } finally { delete process.env.KRIFLOW_ASSETS; }
+});
+
 test("ENGINE.md stops the render, naming the change", () => {
   const e = episode("engine");
   fs.writeFileSync(path.join(e.dir, "ENGINE.md"), "https://github.com/Kriflow/chada2d/issues/60: a kneel move");
@@ -98,7 +115,6 @@ test("ENGINE.md stops the render, naming the change", () => {
 
 test("the looks run chada2d with the install as CHADA2D_HOME and the world's sound library", () => {
   const e = episode("look");
-  fs.mkdirSync(path.join(e.assets, "soundlib")); fs.writeFileSync(path.join(e.assets, "soundlib/soundlib.db"), "");
   process.env.KRIFLOW_ASSETS = e.assets;
   try {
     expect(S.look(e.dir, ["check"]).text).toContain(`HOME=${engine} SOUNDLIB=${path.join(e.assets, "soundlib")}`);

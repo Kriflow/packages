@@ -185,18 +185,28 @@ export function missing(project: string) {
   return [...KEPT, ep.voice.track, ep.voice.lines, ep.voice.words, ...(ep.beats || []).map((b: any) => typeof b === "string" ? b : b.file)].filter(f => !fs.existsSync(path.resolve(project, f)));
 }
 
+/** Why the world's Soundlib store cannot be read (no assets folder given, or no readable soundlib.db in it), else "". */
+export function noSoundlib(assets: string, soundlib = "soundlib") {
+  if (!assets) return "no world assets folder: the call gave no assets_path and the process no KRIFLOW_ASSETS";
+  const db = path.join(assets, soundlib, "soundlib.db");
+  try { fs.accessSync(db, fs.constants.R_OK); return ""; } catch { return `no Soundlib store at ${db} (missing, or hidden by the sandbox: the package reads the world's assets through permissions.folders)`; }
+}
+
 export function startRender(a: { idempotency_key: string; output_path: string; project: string; assets_path?: string; frontmatter?: object; draft?: boolean | string; soundlib?: string; min_free_gb?: number | string }) {
   const project = folderOf(a.project), ask = engineAsk(project);
   if (ask) throw new Error(`needs an engine change (chada2d), so nothing was rendered: ${ask}`);
   // fixable: the core hands it back to the builder once (Kriflow/kriflow#651)
   const gone = missing(project);
   if (gone.length) throw new Error(`fixable: the episode folder lacks ${gone.join(", ")}: copy them from the stage's inputs (the PR branch takes the folder whole, so a missing file would be deleted there)`);
+  // refused up front, not after the session: without the store every soundlib: sound is "missing" at the build
+  const assets = a.assets_path || env("ASSETS"), soundlib = (given(a.soundlib) as string) || "soundlib", lost = noSoundlib(assets, soundlib);
+  if (lost) throw new Error(`${lost}, so nothing was rendered`);
   const output = a.output_path, job = path.join(path.dirname(output), `.${path.basename(output)}.job.json`), answer = { job_id: job, poll: POLL, progress: 0 };
   if (fs.existsSync(job)) { const st = readJson(job); if (st.key === a.idempotency_key && (st.status === "done" || (st.status === "running" && alive(st.pid)))) return { ...answer, message: "render already started" }; }
   fs.mkdirSync(path.dirname(output), { recursive: true });
   const stage = env("STAGE_DIR") || path.dirname(path.dirname(output));
-  const state = { key: a.idempotency_key, status: "running", stage: "waiting", project, output, assets: a.assets_path || env("ASSETS"), log: path.join(path.dirname(output), `.${path.basename(output)}.log`),
-    scratch: path.join(stage, "chada2d-tmp"), soundlib: (given(a.soundlib) as string) || "soundlib", min_free_gb: +(given(a.min_free_gb) ?? 22), draft: !/^(false|0|no)$/i.test(String(given(a.draft) ?? true)), frontmatter: a.frontmatter || {}, started: new Date().toISOString(), pid: 0 };
+  const state = { key: a.idempotency_key, status: "running", stage: "waiting", project, output, assets, log: path.join(path.dirname(output), `.${path.basename(output)}.log`),
+    scratch: path.join(stage, "chada2d-tmp"), soundlib, min_free_gb: +(given(a.min_free_gb) ?? 22), draft: !/^(false|0|no)$/i.test(String(given(a.draft) ?? true)), frontmatter: a.frontmatter || {}, started: new Date().toISOString(), pid: 0 };
   fs.writeFileSync(state.log, "");
   writeJson(job, state);
   const child = Bun.spawn(["python3", path.join(HERE, "hold.py"), "chada_render", "--", process.execPath, path.join(HERE, "server.ts"), "--job", job], { env: { ...process.env }, stdin: "ignore", stdout: Bun.file(state.log), stderr: Bun.file(state.log), detached: true });
@@ -223,6 +233,9 @@ export function look(project: string, args: string[]) {
   const scratch = path.join(env("STAGE_DIR") || path.dirname(project), "chada2d-tmp");
   fs.mkdirSync(scratch, { recursive: true });
   const r = run([process.execPath, CLI(), args[0], project, ...args.slice(1)], { cwd: project, env: chadaEnv(env("ASSETS"), scratch) });
+  // an install fault, said first, so the builder does not chase "missing file soundlib:..." in the episode
+  const lost = noSoundlib(env("ASSETS"));
+  if (lost) r.text = `WARNING: ${lost}; every soundlib: sound reads as missing, and the render will refuse to start. Not the episode's fault: say so and stop.\n${r.text}`;
   return { ...r, wrote: [...r.text.matchAll(/^wrote (\S+\.png)/gm)].map(m => path.resolve(project, m[1])) };
 }
 

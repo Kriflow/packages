@@ -370,6 +370,71 @@ def _quiet(track, at: float) -> bool:
     return not len(w) or float(np.sqrt(np.mean(np.square(w)))) < SILENCE
 
 
+QUIET, PROBE_SR, KEEP = 1e-3, 8000, 0.15
+"""Near silence as chada2d's silence-in-line lint measures it (chada2d src/lint.mjs, SILENCE and
+silences(): samples under 1e-3, -60 dBFS, on the track at 8 kHz); KEEP seconds of a pause stay."""
+
+
+def quiet_runs(probe, t0: float, t1: float) -> list[tuple[float, float]]:
+    """(start, end) of the runs of near silence in `probe` (the track at PROBE_SR) from t0 to t1,
+    as chada2d's silences() walks them."""
+    import numpy as np
+
+    a, z = max(0, round(t0 * PROBE_SR)), min(len(probe), round(t1 * PROBE_SR))
+    if z <= a:
+        return []
+    q = np.concatenate([[False], np.abs(probe[a:z]) < QUIET, [False]])
+    d = np.diff(q.astype(np.int8))
+    return [
+        ((a + i) / PROBE_SR, (a + j) / PROBE_SR)
+        for i, j in zip(*[np.where(d == s)[0] for s in (1, -1)], strict=True)
+    ]
+
+
+def sentence_pause(line: dict, words: list[dict], end: float) -> bool:
+    """chada2d's sentencePause: a pause ending at `end` is a sentence break when the next word
+    starts within 0.15 s of it and the line's text puts a sentence end (। ? ! .) before it."""
+    tok = (line.get("text") or "").split()
+    k = next((i for i, w in enumerate(words) if w["start"] >= end - 0.15), -1)
+    return (
+        len(tok) == len(words)
+        and k > 0
+        and words[k]["start"] - end <= 0.15
+        and tok[k - 1][-1:] in ("।", "?", "!", ".")
+    )
+
+
+def shorten_pauses(
+    track, rows: list[dict], words: list[dict], max_pause: float, probe, sr: int = 48000
+):
+    """Each run of near silence over `max_pause` s between a line's first and last word (its
+    start and end without words), not at a sentence break, cut to KEEP s; every later line and
+    word time moves up. Returns (track, rows, words, seconds cut); the inputs are not changed."""
+    import numpy as np
+
+    cuts = []
+    for L in rows:
+        lw = [w for w in words if w["line"] == L["line"]]
+        t0 = max(L["start"], lw[0]["start"]) if lw else L["start"]
+        t1 = min(L["end"], lw[-1]["end"]) if lw else L["end"]
+        for a, b in quiet_runs(probe, t0, t1):
+            if b - a > max_pause and not sentence_pause(L, lw, b):
+                cuts.append((round((a + KEEP / 2) * sr), round((b - KEEP / 2) * sr)))
+    if not cuts:
+        return track, rows, words, 0.0
+
+    def moved(t: float) -> float:
+        i = t * sr
+        return round((i - sum(min(max(i - c0, 0), c1 - c0) for c0, c1 in cuts)) / sr, 3)
+
+    keep = np.ones(len(track), bool)
+    for c0, c1 in cuts:
+        keep[c0:c1] = False
+    rows = [{**r, "start": moved(r["start"]), "end": moved(r["end"])} for r in rows]
+    words = [{**w, "start": moved(w["start"]), "end": moved(w["end"])} for w in words]
+    return track[keep], rows, words, sum(c1 - c0 for c0, c1 in cuts) / sr
+
+
 def timings(track, lines: list[dict], words: list[dict], file: str, name: str) -> dict[str, Any]:
     """timings.json in the speech package's shape, one take for the whole track: per line its
     words in Remotion's Caption shape (ms; `confidence` Whisper's probability), `cut_in` and
@@ -606,11 +671,13 @@ def eleven_assemble(
     pick: dict[str, int] | None = None,
     align: bool = True,
     snap: bool = True,
+    max_pause: float | None = None,
 ) -> dict[str, Any]:
     """Inputs: the script first, then the takes.json and design.json of earlier steps (in any
     order). A line's take is its own `take` in the script (relative to the script), else its
     takes.json entry, else for a designed voice its segment of the picked preview (params.pick,
-    else the cast's `preview`)."""
+    else the cast's `preview`). With max_pause, a pause inside a line longer than that is cut to
+    KEEP s unless it is a sentence break (shorten_pauses), after the words are timed."""
     del idempotency_key, frontmatter
     import audio as A
     import numpy as np
@@ -675,14 +742,21 @@ def eleven_assemble(
         i = int(at * A.SR)
         track[i : i + len(y)] += y
     track = track[: int(end * A.SR)]
-    wav = out.parent / f"{s.name}-voice.wav"
-    sf.write(wav, track, A.SR)
-    lines_rows = [{k: v for k, v in r.items() if k != "tag"} for r in rows]
-    _write(out.parent / f"{s.name}-lines.json", lines_rows)
     words = []
     if align:
         said = [respell(r["text"], s.respell) for r in rows]
         words = word_times(track, rows, s.lang, said, snap)
+    if max_pause:
+        import librosa
+
+        probe = librosa.resample(track, orig_sr=A.SR, target_sr=PROBE_SR)
+        track, rows, words, cut = shorten_pauses(track, rows, words, max_pause, probe, A.SR)
+        end -= cut
+    wav = out.parent / f"{s.name}-voice.wav"
+    sf.write(wav, track, A.SR)
+    lines_rows = [{k: v for k, v in r.items() if k != "tag"} for r in rows]
+    _write(out.parent / f"{s.name}-lines.json", lines_rows)
+    if align:
         _write(out.parent / f"{s.name}-words.json", A.plain(words))
     data = timings(track, rows, words, wav.name, s.name)
     _write(out, data)

@@ -345,8 +345,11 @@ def test_the_core_polls_a_background_upload_like_any_long_job(
         "confirmed": sent,
     }
     call = connectors.run_stage("w", "run_1", "stage_1", config)
-    publish_call, *polls = transport.calls
-    assert publish_call == (
+    (package, tool, args, env), *polls = transport.calls
+    # The core also lends every stage call its world's assets folder (*_ASSETS, Kriflow/kriflow
+    # #706); this package reads only its key.
+    own = {k: v for k, v in env.items() if not k.endswith("_ASSETS")}
+    assert (package, tool, args, own) == (
         "upload_post",
         "publish",
         {"fields": sent, "idempotency_key": "stage_1", "input_path": "/runs/r/short.mp4"},

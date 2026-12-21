@@ -1,7 +1,7 @@
 # The github connector (README.md beside this file): the GitHub CLI for stages, plus open_pr, the
 # one write gh lacks without a clone. Off until a world enables it.
 name = "github"
-version = "2.2.0"
+version = "2.2.1"
 contract = 3
 label = "GitHub"
 about = "The GitHub CLI (gh) for stages, as far as the token allows, plus open_pr: a stage's files committed under one folder on a new branch, as a pull request."

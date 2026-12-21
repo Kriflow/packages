@@ -87,7 +87,7 @@ name = "github"
 description = "The GitHub CLI (gh) for stages, as far as its token allows, plus open_pr: a stage's files committed under one folder on a new branch, as a pull request."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "github"
-ref = "github-v2.2.1"
+ref = "github-v2.2.2"
 contract = 3
 permissions = [
   "network: api.github.com",

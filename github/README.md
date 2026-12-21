@@ -56,7 +56,9 @@ Guards, as a backstop to the token's own permissions:
 - gh runs with only `GH_TOKEN`, a fresh temporary `HOME` and gh config folder (no gh config of
   the host), `GH_NO_UPDATE_NOTIFIER=1`, `GH_PROMPT_DISABLED=1`, `NO_COLOR=1`, and a `PATH` of
   gh's folder then `/usr/bin:/bin` (for git, which `gh repo clone` and `gh pr checkout` need).
-  Nothing else of the process's environment.
+  Of the process's environment it keeps only the proxy variables (`HTTPS_PROXY`, `NO_PROXY` and
+  the like, either case) and `SSL_CERT_FILE`/`SSL_CERT_DIR`: the connector sandbox lets the
+  network out only through its proxy, so without them every gh call fails to connect.
 - The token is replaced by `***` in stdout and stderr.
 
 The install step downloads gh 2.108.0 for Linux x64 from GitHub's releases, checks its pinned

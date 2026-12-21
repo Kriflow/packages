@@ -413,6 +413,8 @@ DENIED = {
 }  # fmt: skip
 """Top-level gh commands refused: they reach the token, the host's setup or keys."""
 DENIED_API = ("user/keys", "authorizations", "applications")
+PROXY_VARS = ("https_proxy", "http_proxy", "all_proxy", "no_proxy", "ssl_cert_file", "ssl_cert_dir")
+"""Variables gh keeps, either case: the way out of the sandbox and the certificates to trust."""
 OUT_MAX = 100_000
 """Characters kept of each of stdout and stderr."""
 TIMEOUT = 600
@@ -477,6 +479,9 @@ def run_gh(args: list[str], cwd: str, token: str, stage_dir: str, gh: str) -> di
             "NO_COLOR": "1",
             # gh's own folder, then the system's for git (gh repo clone, gh pr checkout).
             "PATH": f"{Path(gh).parent}:/usr/bin:/bin",
+            # the connector sandbox's network is its proxy, named here; without them gh dials
+            # api.github.com itself and is refused
+            **{k: v for k, v in os.environ.items() if k.lower() in PROXY_VARS},
         }
         try:
             done = subprocess.run(

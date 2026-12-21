@@ -35,8 +35,8 @@ else if (cmd === 'build') {
 function episode(name: string) {
   const dir = path.join(tmp, name, "build");
   fs.mkdirSync(path.join(dir, "voice"), { recursive: true }); fs.mkdirSync(path.join(dir, "beats"));
-  fs.writeFileSync(path.join(dir, "episode.json"), JSON.stringify({ title: "tabij", voice: { track: "voice/tabij-voice.wav", words: "voice/tabij-words.json", lines: "voice/tabij-lines.json" }, beats: ["beats/b1-tabij.mjs"], speed: [{ from: 0, to: 2.2, rate: 1.1 }], end: 2.2 }));
-  fs.writeFileSync(path.join(dir, "voice/tabij-lines.json"), JSON.stringify([{ line: "W1", who: "W", text: "बाबा", start: 0.2, end: 1.3 }]));
+  fs.writeFileSync(path.join(dir, "episode.json"), JSON.stringify({ title: "tabij", voice: { track: "voice/tabij-voice.wav", words: "voice/tabij-words.json", lines: "voice/tabij-lines.json" }, beats: ["beats/b1-tabij.mjs"], cast: [{ id: "harke", say: "harke", name: "हर्के" }, { id: "w", say: "W", name: "बहिनी" }], speed: [{ from: 0, to: 2.2, rate: 1.1 }], end: 2.2 }));
+  fs.writeFileSync(path.join(dir, "voice/tabij-lines.json"), JSON.stringify([{ line: "W1", who: "W", text: "बाबा", start: 0.2, end: 1.3 }, { line: "H1", who: "harke", text: "हो", start: 1.4, end: 2 }]));
   Bun.spawnSync(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "1", path.join(dir, "voice/tabij-voice.wav")]);
   for (const f of ["voice/take-3.wav", "beats/b1-tabij.mjs", "script.rpy", "breakdown.md", "SOURCE.md", "build.sh", "shared.mjs", "voice/tabij-words.json"]) fs.writeFileSync(path.join(dir, f), "x");
   fs.mkdirSync(path.join(dir, "out")); fs.writeFileSync(path.join(dir, "out/old.mp4"), "x");
@@ -70,6 +70,7 @@ test("a render builds, watermarks, zips the episode and drops the draft", async 
   expect(fs.readdirSync(path.join(drafts, draft)).sort()).toEqual(["add.json", "doc.json", "video.mp4", "voice.m4a"]);
   const doc = JSON.parse(fs.readFileSync(path.join(drafts, draft, "doc.json"), "utf8"));
   expect(doc.lines[0]).toMatchObject({ id: "W1", who: "Bahini", at: 0.182 });
+  expect(doc.lines[1]).toMatchObject({ id: "H1", who: "हर्के" }); // named by episode.json's cast, not in speakers.json
   expect(doc.sounds[0]).toMatchObject({ what: "boom", unknown: true, at: 1 });
   expect(doc.docs.map((d: any) => d.kind)).toEqual(["screenplay", "breakdown"]);
   expect(JSON.parse(fs.readFileSync(path.join(drafts, draft, "add.json"), "utf8"))).toMatchObject({ where: "episodes/tabij", by: "box", title: "tabij" });

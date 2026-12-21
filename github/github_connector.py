@@ -293,11 +293,19 @@ _PLACEHOLDER = re.compile(r"\{([A-Za-z_]\w*)\}")
 
 
 def frontmatter_of(paths: list[str], name: str) -> dict[str, str]:
-    """The flat `key: value` frontmatter of the input named `name`."""
+    """The flat `key: value` frontmatter of the input named `name`, else of the entry `name`
+    in a .zip input (read from there, it is committed once, with the zip)."""
     found = [p for p in paths if Path(p).name == name]
-    if not found:
+    text = Path(found[0]).read_text() if found else None
+    for p in [] if found else paths:
+        if Path(p).suffix.lower() == ".zip":
+            with zipfile.ZipFile(p) as z:
+                if name in z.namelist():
+                    text = z.read(name).decode()
+                    break
+    if text is None:
         raise ToolError(f"vars names {name!r}, which is not one of the stage's inputs")
-    head = _FRONT.match(Path(found[0]).read_text())
+    head = _FRONT.match(text)
     out = {}
     # ponytail: flat scalars only, no YAML lists or nesting; use a YAML parser if a var needs them
     for line in head.group(1).splitlines() if head else []:

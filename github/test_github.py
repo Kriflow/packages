@@ -264,6 +264,27 @@ def test_an_unknown_placeholder_fails_before_any_write(
     assert gh.writes == []
 
 
+def test_vars_reads_a_file_inside_a_zip_input_committed_once(
+    episode: tuple[FakeGitHub, list[str]], tmp_path: Path
+) -> None:
+    gh, paths = episode
+    source = Path(paths[0]).read_bytes()
+    z = zipped(tmp_path, {"SOURCE.md": source, "beats/b1.json": b"{}"})
+    pr = gp.open_pr_tool(
+        input_paths=[z], repo=REPO, branch="reel/{slug}", folder="episodes/{slug}",
+        title="{title}: built", vars="SOURCE.md",
+    )  # fmt: skip
+    assert pr["branch"] == "reel/cat-nap"
+    assert gh.pulls[0]["title"] == "Cat nap: built"
+    assert sorted(tree_of(gh, "reel/cat-nap")) == [
+        "README.md",
+        "episodes/cat-nap/SOURCE.md",
+        "episodes/cat-nap/beats/b1.json",
+    ]
+    with pytest.raises(ToolError, match="vars names 'NOTES.md'"):
+        gp.open_pr_tool(input_paths=[z], repo=REPO, branch="b", folder="f", vars="NOTES.md")
+
+
 # zips and update
 
 

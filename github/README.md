@@ -72,8 +72,10 @@ reaches), `branch`, `folder`, `title`, `body`, `base`, `vars`, `update`. Output 
 frontmatter `number`, `url`, `branch`. The body gets a last line naming the Kriflow run (and its world).
 
 `branch`, `folder`, `title` and `body` may hold `{name}` placeholders, filled from the
-frontmatter of the input whose file name `vars` gives (flat `key: value` lines). A name that
-frontmatter lacks fails the stage before anything is written.
+frontmatter of the input whose file name `vars` gives (flat `key: value` lines). Without such an
+input, `vars` names an entry of a `.zip` input (its path in the zip, `SOURCE.md` at its top), so a
+zip that already holds the file need not be given it again, which would commit it twice and be
+refused. A name that frontmatter lacks fails the stage before anything is written.
 
 It refuses, writing nothing, a `folder` that is absolute or climbs out with `..`, two inputs
 with the same file name, a `folder` that already exists on `base`, and a `branch` that exists
@@ -111,12 +113,12 @@ holds as it was.
 
 - connector: episode-to-pr       # later: the built episode folder, on the same pull request
   calls: github
-  inputs: [SOURCE.md, episode.zip]
+  inputs: [episode.zip]           # holds SOURCE.md at its top
   output: pr-build.md
   params:
     tool: open_pr
     repo: owner/episodes
-    vars: SOURCE.md
+    vars: SOURCE.md              # read from inside episode.zip
     branch: "reel/{slug}"
     folder: "episodes/{slug}"
     title: "{title}: built episode"
@@ -127,7 +129,7 @@ holds as it was.
 
 `test_github.py`: `open_pr` against a fake GitHub (httpx's MockTransport over an in-memory
 repository): the happy path, a retry, a conflicting branch, a path escape, an existing folder, a
-bad token, placeholders filled and an unknown one, the `.sh` mode and the run line. `gh` against
+bad token, placeholders filled (from an input or from an entry of a zip input) and an unknown one, the `.sh` mode and the run line. `gh` against
 a fake gh binary: a run in the stage folder, the minimal environment, token redaction, every
 refused command and a cwd outside the stage folder. Then the package is installed through the
 core's install path and started over stdio. No real GitHub calls. Run them as the repository's

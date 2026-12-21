@@ -2,7 +2,7 @@
 # chada2d from the run's episode folder, then its own render tool builds, watermarks and hands it on.
 # Off until a world enables it.
 name = "chada2d_build"
-version = "1.2.2"
+version = "1.2.3"
 contract = 4
 label = "chada2d build"
 about = "Builds a Chada Tatwa episode with chada2d in a sandboxed coding session: beats, sets, sounds and captions over the voice track, checked with stills and contact sheets, then rendered, watermarked and sent to the Chada app."

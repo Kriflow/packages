@@ -139,6 +139,16 @@ function sendDraft(project: string, assets: string, video: string, log: number) 
   return done;
 }
 
+/** chada2d build's stop on the episode itself (its check, or a lint: the post-render ones, reach-warning, arm-cross,
+ * elbow-face and identical frames, and the mix's, run only in the build, so the session's check never saw them), as the
+ * builder's fix list; "" for any other failure (a crash, the mixer, the machine). */
+export function episodeFault(said: string) {
+  const at = said.search(/^(lint failed|episode check failed):$/m);
+  if (at < 0) return "";
+  const lines = said.slice(at).trim().split("\n"), fails = lines.filter(l => !l.startsWith("warning ")), warns = lines.length - fails.length;
+  return `chada2d build stopped on the episode (${fails[0].replace(/:$/, "")}), found in the build, where the lints check cannot run (reach-warning, arm-cross, elbow-face, identical frames, the mix's) run (frame n is n/30 s on the voice clock: stills at those seconds show it). Fix every FAIL, run check and stills on those frames, and end:\n${fails.slice(1).join("\n").slice(0, 6000)}${warns ? `\n(${warns} warning(s) beside them, not stops)` : ""}`;
+}
+
 /** Free memory in GB (Linux MemAvailable), or Infinity where there is no /proc. */
 export const freeGb = (meminfo = "/proc/meminfo") => { try { return +(/MemAvailable:\s+(\d+)/.exec(fs.readFileSync(meminfo, "utf8"))![1]) / 1048576; } catch { return Infinity; } };
 
@@ -153,7 +163,11 @@ export async function runJob(jobFile: string) {
     fs.mkdirSync(s.scratch, { recursive: true });
     const env = chadaEnv(s.assets, s.scratch, s.soundlib);
     say(`$ bun ${CLI()} build ${project}`);
-    if (run(["nice", "-n", "10", process.execPath, CLI(), "build", project], { cwd: project, env, log }).code) throw new Error("chada2d build failed");
+    const from = fs.fstatSync(log).size;
+    if (run(["nice", "-n", "10", process.execPath, CLI(), "build", project], { cwd: project, env, log }).code) {
+      const fault = episodeFault(fs.readFileSync(s.log, "utf8").slice(from));
+      throw new Error(fault ? `fixable: ${fault}` : "chada2d build failed");
+    }
     for (const f of ["posted.mp4", "posted-phone.mp4", "cuts.json", "sound-sheet.json"]) if (!fs.existsSync(path.join(out, f))) throw new Error(`chada2d build left no out/${f}`);
     writeJson(jobFile, { ...readJson(jobFile), stage: "watermark" });
     if (env.CHADA2D_BADGE) watermark(out, env.CHADA2D_BADGE, log); else say("no brand/badge.png in the world's assets: no watermark");

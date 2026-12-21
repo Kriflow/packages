@@ -82,7 +82,11 @@ package moved to it, send the stage back.
 ends, detached, under `hold.py`: one Slot of the `chada_render` Resource, so one Chada render at a time on the
 install, and it waits for `min_free_gb` of free memory (a render peaks near 21 GB). Then:
 
-1. `chada2d build` (nice 10): segments, mix, finish, the post-render lints; out/ as chada2d writes it.
+1. `chada2d build` (nice 10): segments, mix, finish, the post-render lints; out/ as chada2d writes it. A build
+   that stops on the episode itself (`episode check failed:` or `lint failed:`, mostly the lints `check` cannot
+   run: reach-warning, arm-cross, elbow-face, identical frames, the mix's) fails as fixable, carrying its FAIL
+   lines (beat, frames, character, arm), so the core sends it back to the builder once; any other failure fails
+   the stage.
 2. The watermark (the rule book, Finish): the clean cuts kept as `*-nowm.mp4`, the badge 64 px at 15%
    drifting over `posted.mp4` and `posted-phone.mp4`, off from the follow card's first frame (the biggest
    brightness jump of the last 5 s). As the episodes' `watermark.sh` did.

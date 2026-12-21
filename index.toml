@@ -237,7 +237,7 @@ name = "speech"
 description = "Voices a script, one take per scene, with word timings and cut points. Needs a speech engine (its README, Speech engines)."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "speech"
-ref = "speech-v1.7.0"
+ref = "speech-v1.7.1"
 contract = 5
 permissions = [
   "install_network: pypi.org",

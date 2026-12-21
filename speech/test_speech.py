@@ -706,6 +706,47 @@ def test_digits_with_a_scale_word_or_a_decimal_are_heard_as_the_number_spelled()
         assert sp._spoken([said], heard=True)
 
 
+def test_and_inside_a_number_years_and_ordinals_are_heard_as_whisper_writes_them() -> None:
+    """Whisper writes "105", "1999" and "21st" where a script says "a hundred and five",
+    "nineteen ninety-nine" and "twenty-first" (Bowl Cut Science's Pilot blocky failed its voice
+    stage on "Scientists tested a hundred and five toy fanatics.", 50% heard)."""
+
+    def heard(want: str, said: str) -> dict[str, Any]:
+        stamps = [(w, float(i), i + 1.0) for i, w in enumerate(said.split())]
+        return sp.hearing(want.split(), stamps, len(stamps))
+
+    def tokens(words: str) -> list[str]:
+        return [t for _, t in sp._spoken(words.split())]
+
+    line = "Scientists tested a hundred and five toy fanatics."
+    assert heard(line, "Scientists tested 105 toy fanatics.") == WHOLE
+    assert heard(line, line) == WHOLE
+    assert heard("two thousand and five", "2005") == WHOLE
+    assert heard("one hundred and twenty-three", "123") == WHOLE
+    assert heard("a hundred and fifty thousand fans", "150 ,000 fans") == WHOLE
+    # "and" between two numbers, or not before one, stays a word
+    assert heard("between two hundred and three hundred", "between 200 and 300") == WHOLE
+    assert tokens("a hundred and then some") == ["100", "and", "then", "some"]
+    assert tokens("bread and butter") == ["bread", "and", "butter"]
+    # years in two halves
+    assert heard("Back in nineteen ninety-nine, it", "Back in 1999, it") == WHOLE
+    assert heard("by twenty twenty-five", "by 2025") == WHOLE
+    assert heard("in eighteen hundred", "in 1800") == WHOLE
+    assert tokens("twenty one") == ["21"]
+    # ordinals: the number, then "th", spelled or in digits
+    assert heard("the twenty-first floor", "the 21st floor") == WHOLE
+    assert heard("his fifth try, the third time", "his 5th try, the 3rd time") == WHOLE
+    assert heard("the second one", "the 2nd one") == WHOLE
+    assert heard("the hundredth day", "the 100th day") == WHOLE
+    assert heard("one second later", "1 second later") == WHOLE
+    assert heard("the twentieth day", "the 20th day") == WHOLE
+    # one alone stays the word it was, so lines heard before are heard the same
+    assert tokens("the fourth wall") == tokens("the 4th wall") == ["the", "fourth", "wall"]
+    assert tokens("ten a second") == ["10", "a", "second"]
+    assert tokens("twenty-first") == tokens("21st") == ["21", "th"]
+    assert tokens("a month of growth") == ["a", "month", "of", "growth"]
+
+
 def test_letters_spelled_apart_are_heard_as_the_word_whisper_writes() -> None:
     """A script spells "G P S" for the engine; Whisper writes "GPS" (SystemDesign's
     ride-hailing video failed its voice stage on it, Kriflow/packages#16)."""

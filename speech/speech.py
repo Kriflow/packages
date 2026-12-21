@@ -840,15 +840,48 @@ _ONES = (
 _TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
 _VALUES = {w: n for n, w in enumerate(_ONES)} | {w: 20 + 10 * n for n, w in enumerate(_TENS)}
 _SCALES = {"hundred": 100, "thousand": 1000, "million": 10**6, "billion": 10**9}
+_ORDINALS = {"first": "one", "second": "two", "third": "three", "fifth": "five"}
+_ORDINALS |= {"eighth": "eight", "ninth": "nine", "twelfth": "twelve"}
+
+
+# an ordinal said as one word, by its digits: "1" "first", "5" "fifth", "20" "twentieth"
+_ORDINAL_WORDS = {str(_VALUES[w]): o for o, w in _ORDINALS.items()}
+_ORDINAL_WORDS |= {
+    str(v): w + "th" for w, v in _VALUES.items() if 4 <= v < 20 and str(v) not in _ORDINAL_WORDS
+}
+_ORDINAL_WORDS |= {str(v): w[:-1] + "ieth" for w, v in _VALUES.items() if v >= 20}
+
+
+def _cardinal(word: str) -> str | None:
+    """The number word an ordinal is made from ("fifth" five, "twentieth" twenty, "hundredth"
+    hundred), or None."""
+    if word in _ORDINALS:
+        return _ORDINALS[word]
+    stem = word[:-4] + "y" if word.endswith("ieth") else word[:-2] if word.endswith("th") else ""
+    return stem if stem in _VALUES or stem in _SCALES else None
+
+
+def _joins(raw: list[tuple[int, str, bool]], n: int) -> bool:
+    """Whether the "and" at `n` is inside a number, "a hundred and five" for Whisper's "105":
+    after a scale word, before number words, and not between two numbers that end on the same
+    scale or a lower one ("two hundred and three hundred")."""
+    after = n + 1
+    while after < len(raw) and raw[after][1] in _VALUES:
+        after += 1
+    later = _SCALES.get(raw[after][1], 0) if after < len(raw) else 0
+    before = _SCALES.get(raw[n - 1][1], 0)
+    return bool(before) and after > n + 1 and (not later or later > before)
 
 
 def _spoken(words: list[str], heard: bool = False) -> list[tuple[list[int], str]]:
     """Words as compared when a take is heard back, each token with the words it stands for:
     without case or punctuation, hyphens apart, and a number as its value, since Whisper writes
-    "100,000", "1,500", "10 million" or "7.2" where a script says "a hundred thousand",
-    "fifteen hundred", "ten million" or "seven point two" (`heard` words come as "100 ,000",
-    joined first); letters spelled apart are one word ("G P S" is "gps") and digits read one by
-    one with "oh" for zero one number ("four oh two" is "402")."""
+    "100,000", "1,500", "10 million", "7.2", "105", "1999" or "21st" where a script says "a
+    hundred thousand", "fifteen hundred", "ten million", "seven point two", "a hundred and
+    five", "nineteen ninety-nine" or "twenty-first" (an ordinal ending a number is its number
+    then "th", one alone its word: "5th" is "fifth"; `heard` words come as "100 ,000", joined
+    first); letters spelled apart are one word ("G P S" is "gps") and digits read one by one
+    with "oh" for zero one number ("four oh two" is "402")."""
     if heard:
         words = re.sub(r"(\d) ,(?=\d)", r"\1,", " ".join(words)).split()
     raw: list[tuple[int, str, bool]] = []  # (word, token, a clause ends after it)
@@ -859,10 +892,25 @@ def _spoken(words: list[str], heard: bool = False) -> list[tuple[list[int], str]
             number = re.fullmatch(
                 r"\$?(\d[\d,]*(?:\.\d+)?)(%?)([a-z]*)", piece.strip(".,;:!?\"'()")
             )
-            if number:  # with a unit or letter stuck on, as Whisper writes "10x" and "3D"
+            ordinal = _cardinal(_norm(piece))
+            # an ordinal ending a number said in words, "twenty-first" or "one hundredth", is
+            # its number then "th", as Whisper's "21st" is; one alone ("first") stays a word
+            # ("second" only in one hyphenated word: "a one second cache" is a unit)
+            compound = (
+                raw
+                and not raw[-1][2]
+                and (raw[-1][1] in _VALUES or raw[-1][1] in _SCALES)
+                and (ordinal != "two" or (k > 0 and raw[-1][0] == i))
+            )
+            if number and number[3] in ("st", "nd", "rd", "th"):  # "5th", "21st"
+                said = _ORDINAL_WORDS.get(number[1])  # "5th" as "fifth"
+                raw += [(i, said, stop)] if said else [(i, number[1], False), (i, "th", stop)]
+            elif number:  # with a unit or letter stuck on, as Whisper writes "10x" and "3D"
                 tail = ["percent"] * bool(number[2]) + [number[3]] * bool(number[3])
                 raw.append((i, number[1].replace(",", ""), stop and not tail))
                 raw += [(i, t, stop and t is tail[-1]) for t in tail]
+            elif ordinal and (compound or ordinal in _SCALES):
+                raw += [(i, ordinal, False), (i, "th", stop)]
             elif norm := _norm(piece):
                 raw.append((i, norm, stop))
     out: list[tuple[list[int], str]] = []
@@ -877,7 +925,21 @@ def _spoken(words: list[str], heard: bool = False) -> list[tuple[list[int], str]
             # Whisper's "10" of "10 million", "7.2"; not "4o4", a word that starts with a digit
             digits = bool(re.fullmatch(r"[0-9]+(\.[0-9]+)?", token))
             value = Decimal(token) if digits else 1 if a else _VALUES.get(token)
-            if (
+            if token == "and" and n > k and _joins(raw, n):
+                pass
+            # a year said in two halves, "nineteen ninety-nine" or "twenty twenty" for "1999"
+            elif (
+                n > k
+                and total == 0
+                and 10 <= current <= 99
+                and not digits
+                and place is None
+                and value is not None
+                and value >= 10
+                and not raw[n - 1][1][0].isdigit()
+            ):
+                current = current * 100 + value
+            elif (
                 token == "point"
                 and n > k
                 and place is None
@@ -902,7 +964,8 @@ def _spoken(words: list[str], heard: bool = False) -> list[tuple[list[int], str]
                     )
                 ):
                     break  # "one two" is two numbers
-                if value is None and not (scale and n > k):
+                th = n + 1 < len(raw) and raw[n + 1][1] == "th"  # "the hundredth"
+                if value is None and not (scale and (n > k or th)):
                     break
                 if scale == 100:
                     current = max(current, 1) * 100

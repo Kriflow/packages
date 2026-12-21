@@ -4,7 +4,7 @@
 # folder (README, Install); the install step refuses any other commit.
 set -e
 cd "$(dirname "$0")"
-TAG=shortcraft-chada2d--v0.2.1 COMMIT=f3f815ca3cc5698d27eb3ad05fd05fbfd507f9d0
+TAG=shortcraft-chada2d--v0.2.2 COMMIT=5bd41e398ad0ce6ff45946e9ab5b9840d2b866b7
 rm -rf chada2d
 git clone -q --depth 1 --branch "$TAG" "${CHADA2D_REPO:-https://github.com/Kriflow/chada2d.git}" chada2d
 [ "$(git -C chada2d rev-parse HEAD)" = "$COMMIT" ] || { echo "$TAG is not $COMMIT: was the tag moved?"; exit 1; }

@@ -103,7 +103,7 @@ missing file would be deleted there.
 The Chada app (chada-stats on the box) takes drafts only with `web.py add` on the host, which Kriflow's sandbox
 cannot reach, and its HTTP API takes only notes and statuses from its own page. So the render leaves each draft
 in the world's Owned Folder `chada_drafts/<slug>-<made>-box/` (written as a hidden `.part` folder, renamed when
-whole): `video.mp4` (the phone cut), `doc.json` (lines named by the world's `brand/speakers.json`, cuts, sounds
+whole): `video.mp4` (the phone cut), `doc.json` (lines named by the world's `brand/speakers.json`, else by `episode.json`'s cast (`say` to `name`), cuts, sounds
 with licence flags, the script and breakdown: tools/draft.py's snapshot), `voice.m4a`, and `add.json`
 (`where`, `by: box`, `made`, `title`). The app needs a pickup for it (it is not in this package): on the host,
 for each finished folder, `docker cp` it out of the api container into `/data/chada-stats/incoming/`, run

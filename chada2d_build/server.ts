@@ -106,7 +106,9 @@ export function episodeFiles(project: string, repoFolder: string): Record<string
 const posted = (speed: { from: number; to: number; rate: number }[], end: number, v: number) => speed.reduce((s, r) => s + Math.max(0, Math.min(v, end, r.to) - r.from) / r.rate, 0);
 export function draftDoc(project: string, speakers: Record<string, Record<string, string>>) {
   const ep = readJson(path.join(project, "episode.json")), out = path.join(project, "out"), slug = path.basename(ep.title || project);
-  const at = (v: number) => +posted(ep.speed, ep.end, v).toFixed(3), names = { ...(speakers[""] || {}), ...(speakers[slug] || {}) };
+  // a reel's new cast is named by its episode.json (cast[].say -> name) before speakers.json has it
+  const cast = Object.fromEntries((ep.cast || []).filter((c: any) => c.say && c.name).map((c: any) => [c.say, c.name]));
+  const at = (v: number) => +posted(ep.speed, ep.end, v).toFixed(3), names = { ...(speakers[""] || {}), ...cast, ...(speakers[slug] || {}) };
   const docs = [["screenplay", "script.rpy"], ["breakdown", "breakdown.md"]].filter(([, f]) => fs.existsSync(path.join(project, f)))
     .map(([kind, name]) => ({ kind, name, text: fs.readFileSync(path.join(project, name), "utf8").slice(0, 60000) }));
   const cuts = readJson(path.join(out, "cuts.json")).map((c: any) => ({ id: `${c.beat}:${c.cut}`, name: c.cut, at: c.postedStart, to: c.postedEnd }));

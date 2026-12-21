@@ -2,8 +2,8 @@
 # chada2d from the run's episode folder, then its own render tool builds, watermarks and hands it on.
 # Off until a world enables it.
 name = "chada2d_build"
-version = "1.0.1"
-contract = 3
+version = "1.1.0"
+contract = 4
 label = "chada2d build"
 about = "Builds a Chada Tatwa episode with chada2d in a sandboxed coding session: beats, sets, sounds and captions over the voice track, checked with stills and contact sheets, then rendered, watermarked and sent to the Chada app."
 kind = "stage"
@@ -83,6 +83,8 @@ media_type = "text/plain"
 [[outputs]]
 description = "the watermarked phone cut, posted-phone.mp4"
 media_type = "video/mp4"
+# left beside it, for a later stage to take (episode.zip is the episode folder for github's open_pr)
+also = ["posted.mp4", "cuts.json", "sound-sheet.json", "episode.zip"]
 
 [[config]]
 key = "workers"

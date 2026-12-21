@@ -1,8 +1,8 @@
 # The reel_fetch connector (README.md beside this file): downloads a reel or short, transcribes it
 # and cuts its frames, for a later stage to read. Off until a world enables it.
 name = "reel_fetch"
-version = "1.1.0"
-contract = 3
+version = "1.2.0"
+contract = 4
 label = "Reel fetch"
 about = "Downloads a YouTube, Facebook or Instagram reel or short, transcribes it with a speech engine's Whisper and cuts its frames, writing reel.md with the frames beside it."
 kind = "stage"
@@ -29,6 +29,8 @@ media_type = "text/markdown"
 [[outputs]]
 description = "reel.md: the video's facts, a timed transcript and the frames, with frames/ and frames.png beside it"
 media_type = "text/markdown"
+# frames.png, the contact sheet, for a later stage to take (frames/NNN.jpg vary in number, so not listed)
+also = ["frames.png"]
 
 [setup]
 help_url = "https://github.com/Kriflow/packages/tree/main/reel_fetch#setup"

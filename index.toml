@@ -71,7 +71,7 @@ name = "eleven"
 description = "Voices a cast's lines with ElevenLabs, designed voices and a world's saved ones, quoting the characters before any spend, then lays one voice track and times its words with a speech engine's Whisper."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "eleven"
-ref = "eleven-v1.4.0"
+ref = "eleven-v1.4.1"
 contract = 5
 permissions = [
   "network: api.elevenlabs.io",

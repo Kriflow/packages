@@ -67,7 +67,9 @@ Each runs chada2d with `CHADA2D_HOME` set to this install's chada2d, `CHADA2D_CO
 package (no host config), `CHADA2D_SOUNDLIB` the world's `<soundlib>/` (when it holds `soundlib.db`),
 `CHADA2D_BRAND_TOOL` and `CHADA2D_BADGE` the world's `brand/follow-card.mp4` and `brand/badge.png`, a cache
 and TMPDIR in the stage folder, and `CHADA2D_WORKERS` from Setup (8). It links the episode's
-`node_modules/chada2d` to the install before Bun starts.
+`node_modules/chada2d` to the install before Bun starts. The world's assets are read through
+`permissions.folders` (the sandbox hides the rest of the data directory); without a readable Soundlib store the
+looks say so first, and `chada2d_render` refuses before starting anything.
 
 **Engine changes.** The session never patches the engine. When the episode needs a chada2d change it opens an
 issue on Kriflow/chada2d with github's `gh` (lent in `params.tools`) and writes `ENGINE.md` (the issue and the

@@ -2,7 +2,7 @@
 # chada2d from the run's episode folder, then its own render tool builds, watermarks and hands it on.
 # Off until a world enables it.
 name = "chada2d_build"
-version = "1.1.0"
+version = "1.2.0"
 contract = 4
 label = "chada2d build"
 about = "Builds a Chada Tatwa episode with chada2d in a sandboxed coding session: beats, sets, sounds and captions over the voice track, checked with stills and contact sheets, then rendered, watermarked and sent to the Chada app."
@@ -25,6 +25,9 @@ capabilities = ["build_session"]
 install_network = ["pypi.org", "files.pythonhosted.org"]
 # One Chada render at a time on the install (a render peaks near 21 GB).
 resources = ["chada_render"]
+# The world's assets, read: its Soundlib store (`soundlib`) and brand/ (badge, follow card, speakers).
+# The sandbox hides the data directory but for what is granted, so without this every soundlib: sound is "missing".
+folders = ["worlds/{world}/assets"]
 
 # Where the render leaves each draft for the Chada app to take in (README, The draft).
 [[owned_folders]]

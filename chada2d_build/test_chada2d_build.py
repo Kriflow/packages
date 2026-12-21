@@ -25,6 +25,8 @@ def test_it_is_a_bun_build_session_that_renders_with_its_own_tool() -> None:
     assert session["tools"] == ["check", "stills", "sheet"]  # never the render itself
     assert session["arguments"]["project"] == "$folder"
     assert MANIFEST["permissions"]["resources"] == ["chada_render"]  # one render at a time
+    # the sandbox shows it the world's Soundlib store and brand files only when granted
+    assert MANIFEST["permissions"]["folders"] == ["worlds/{world}/assets"]
     assert [f["folder"] for f in MANIFEST["owned_folders"]] == ["chada_drafts"]
     params = MANIFEST["params"]["properties"]
     assert (params["max_turns"]["default"], params["minutes"]["default"]) == (200, 120)
@@ -38,7 +40,7 @@ def test_the_install_refuses_a_chada2d_that_is_not_the_pinned_release() -> None:
     commit = pinned.split("COMMIT=")[1].strip()
     assert f'"$(cat chada2d/.release 2>/dev/null)\\" = {commit}'.replace("\\", "") in install
     assert "bun install --frozen-lockfile" in install
-    assert tomllib.loads((HERE / "kriflow-connector.toml").read_text())["version"] == "1.1.0"
+    assert tomllib.loads((HERE / "kriflow-connector.toml").read_text())["version"] == "1.2.0"
 
 
 def test_the_brief_copies_the_inputs_and_the_notes_turn_voice_and_send_back(tmp_path: Path) -> None:

@@ -18,6 +18,7 @@ is its Setup test. The token arrives as `GITHUB_TOKEN` and is never logged or an
 """
 
 import base64
+import json
 import os
 import posixpath
 import re
@@ -312,7 +313,12 @@ def frontmatter_of(paths: list[str], name: str) -> dict[str, str]:
         key, sep, value = line.partition(":")
         if sep and key.strip() and not key.startswith((" ", "#")):
             value = value.strip()
-            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+            if len(value) > 1 and value[0] == value[-1] == '"':
+                try:  # Kriflow writes JSON strings ("\u0928..."), which YAML reads the same
+                    value = json.loads(value)
+                except ValueError:
+                    value = value[1:-1]
+            elif len(value) > 1 and value[0] == value[-1] == "'":
                 value = value[1:-1]
             out[key.strip()] = value
     return out

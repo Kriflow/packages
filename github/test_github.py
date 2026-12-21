@@ -499,3 +499,11 @@ def test_the_installed_package_starts_over_stdio_with_its_tools(tmp_path: Path) 
     )  # fmt: skip
     tools = {t.name for t in McpTransport().list_tools(package, {"GITHUB_TOKEN": "t"})}
     assert tools == {"check_token", "gh", "github", "open_pr"}
+
+
+def test_vars_decode_kriflow_json_escaped_values(tmp_path: Path) -> None:
+    f = tmp_path / "SOURCE.md"
+    title = json.dumps("नक्सा / The Map")  # "\u0928..." as Kriflow writes it
+    f.write_text(f"---\nslug: \"the-map\"\ntitle: {title}\nkey: 'k1'\n---\n# x\n")
+    v = gp.frontmatter_of([str(f)], "SOURCE.md")
+    assert v == {"slug": "the-map", "title": "नक्सा / The Map", "key": "k1"}

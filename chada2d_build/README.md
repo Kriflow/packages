@@ -10,8 +10,8 @@ folder for the PR branch and sends the draft to the Chada app. It is a Connector
 ## Install
 
 chada2d is private and Bun cannot send a token for a GitHub dependency, so the engine is bundled before the
-install: `bundle.sh` clones chada2d at the release this package pins (`shortcraft-chada2d--v0.2.2`, commit
-`5bd41e3`) into `./chada2d` with your own git credentials and records the commit; `package.json` takes it as
+install: `bundle.sh` clones chada2d at the release this package pins (`shortcraft-chada2d--v0.2.3`, commit
+`c6c933f`) into `./chada2d` with your own git credentials and records the commit; `package.json` takes it as
 `file:./chada2d`, and the install step refuses any other commit. Install from the folder, by path, with no ref (a
 ref would clone the repository and drop the bundle):
 

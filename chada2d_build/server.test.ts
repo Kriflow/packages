@@ -28,6 +28,7 @@ else if (cmd === 'build') {
   fs.writeFileSync(path.join(out, 'sound-sheet.json'), JSON.stringify({ sounds: [{ what: 'boom', file: 'b.mp3', time_s: 1.1, level_vs_voice_db: 0 }] }));
   fs.writeFileSync(path.join(out, 'licences.json'), JSON.stringify({ sounds: [{ file: 'b.mp3', licence: 'unknown (myinstants)', unknown: true, title: 'vine boom' }] }));
   fs.writeFileSync(path.join(out, 'licences.md'), '# Licences\\n- vine boom: unknown');
+  if (process.env.FAKE_LINT) { console.log('frames 1/1'); console.error('lint failed:\\nFAIL reach-warning: 8a-temple f1127..f1131: निर्मला मिस arm f: target 173 > reach 144\\nwarning forearm-strap: x for 0.6 s'); process.exit(1); }
   if (process.env.FAKE_FAIL) process.exit(1);
 }`);
 });
@@ -83,6 +84,19 @@ test("a failed build fails the job with its log; draft false sends nothing", asy
   try { const st = await finish(S.startRender({ idempotency_key: "s2", output_path: e.output, project: e.dir, assets_path: e.assets, draft: "false" }).job_id); expect(st.status).toBe("failed"); expect(st.error).toContain("chada2d build failed"); }
   finally { delete process.env.FAKE_FAIL; }
   expect(fs.existsSync(path.join(e.assets, "chada_drafts"))).toBe(false);
+});
+
+test("a build stopped by a post-render lint fails as fixable, carrying the lint lines", async () => {
+  const e = episode("lint");
+  process.env.FAKE_LINT = "1";
+  try {
+    const st = await finish(S.startRender({ idempotency_key: "s5", output_path: e.output, project: e.dir, assets_path: e.assets, draft: "false" }).job_id);
+    expect(st.status).toBe("failed");
+    expect(st.error).toMatch(/^fixable: chada2d build stopped on the episode \(lint failed\)/);
+    expect(st.error).toContain("FAIL reach-warning: 8a-temple f1127..f1131: निर्मला मिस arm f: target 173 > reach 144");
+    expect(st.error).toContain("(1 warning(s) beside them, not stops)");
+  } finally { delete process.env.FAKE_LINT; }
+  expect(S.episodeFault("render worker 0/8 failed (exit code 1)")).toBe("");
 });
 
 test("a folder missing a file the PR keeps is refused as fixable, naming it", () => {

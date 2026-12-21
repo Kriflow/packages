@@ -729,3 +729,105 @@ def test_the_engine_times_known_words(tmp_path: Path) -> None:
     errors = [g["start"] - w["start"] for g, w in zip(got, k["words"], strict=True)]
     assert sum(abs(e) <= 1 / 30 + 0.001 for e in errors) >= 0.9 * len(errors), errors
     assert json.loads(out.read_text())["takes"][0]["check"]["coverage"] > 0.9
+
+
+# ---- max_pause: pauses inside a take shortened to chada2d's silence-in-line rule ----
+
+
+def line_track(spans: list[tuple[float, float]], dur: float) -> Any:
+    """A 48 kHz track that sounds (a 220 Hz tone) over `spans` and is exactly silent between."""
+    import numpy as np
+
+    y = np.zeros(int(dur * 48000), np.float32)
+    for a, b in spans:
+        i, j = int(a * 48000), int(b * 48000)
+        y[i:j] = 0.3 * np.sin(2 * np.pi * 220 * np.arange(j - i) / 48000)
+    return y
+
+
+def test_a_pause_inside_a_line_is_shortened_and_later_times_shift() -> None:
+    """Run H2 of the map episode: the aligner stretched नक्सा over a 0.31 s pause after it."""
+    track = line_track([(33.017, 33.38), (33.69, 35.092), (36.0, 37.0)], 38.0)
+    rows = [
+        {"line": "H2", "who": "harke", "text": "नक्सा बनाउनेले नि!", "start": 33.017, "end": 35.092},
+        {"line": "N3", "who": "N", "text": "अनि?", "start": 36.0, "end": 37.0},
+    ]
+    words = [
+        {"line": "H2", "who": "harke", "word": "नक्सा", "start": 33.207, "end": 34.327, "prob": 0.9},
+        {
+            "line": "H2",
+            "who": "harke",
+            "word": "बनाउनेले",
+            "start": 34.327,
+            "end": 34.947,
+            "prob": 0.9,
+        },
+        {"line": "H2", "who": "harke", "word": "नि", "start": 34.947, "end": 35.067, "prob": 0.9},
+        {"line": "N3", "who": "N", "word": "अनि", "start": 36.0, "end": 37.0, "prob": 0.9},
+    ]
+    before = el.quiet_runs(track[::6], 33.207, 35.067)
+    assert [round(b - a, 2) for a, b in before if b - a > 0.05] == [0.31]
+    y, rows2, words2, cut = el.shorten_pauses(track, rows, words, 0.25, track[::6])
+    assert round(cut, 2) == 0.16 and len(track) - len(y) == round(cut * 48000)
+    after = el.quiet_runs(y[::6], 33.207, words2[2]["end"])
+    assert [round(b - a, 2) for a, b in after if b - a > 0.05] == [0.15]
+    assert rows2[0]["start"] == 33.017 and rows2[0]["end"] == round(35.092 - cut, 3)
+    assert rows2[1]["start"] == round(36.0 - cut, 3)
+    assert words2[0]["start"] == 33.207 and words2[0]["end"] == round(34.327 - cut, 3)
+    assert [w["start"] for w in words2[1:]] == [round(w["start"] - cut, 3) for w in words[1:]]
+    assert rows[0]["end"] == 35.092 and words[1]["start"] == 34.327  # the inputs are untouched
+
+
+def test_a_pause_at_a_sentence_end_inside_a_line_is_kept() -> None:
+    track = line_track([(1.0, 1.8), (2.3, 3.0)], 4.0)
+    rows = [{"line": "B1", "who": "B", "text": "नरुनुस् भाउजू। अबदेखि", "start": 1.0, "end": 3.0}]
+    words = [
+        {"line": "B1", "who": "B", "word": "नरुनुस्", "start": 1.0, "end": 1.4, "prob": 0.9},
+        {"line": "B1", "who": "B", "word": "भाउजू", "start": 1.4, "end": 2.25, "prob": 0.9},
+        {"line": "B1", "who": "B", "word": "अबदेखि", "start": 2.3, "end": 3.0, "prob": 0.9},
+    ]
+    assert el.sentence_pause(rows[0], words, 2.3)
+    y, rows2, words2, cut = el.shorten_pauses(track, rows, words, 0.25, track[::6])
+    assert cut == 0 and len(y) == len(track) and rows2 == rows and words2 == words
+
+
+def test_without_words_every_long_pause_in_a_line_is_shortened() -> None:
+    track = line_track([(0.5, 1.0), (1.4, 2.0)], 3.0)
+    rows = [{"line": "A1", "who": "A", "text": "one. two", "start": 0.5, "end": 2.0}]
+    y, rows2, _, cut = el.shorten_pauses(track, rows, [], 0.25, track[::6])
+    assert round(cut, 2) == 0.25 and rows2[0]["end"] == round(2.0 - cut, 3)
+
+
+def test_assemble_shortens_pauses_only_with_max_pause(server, tmp_path) -> None:
+    """A take with a 0.4 s pause inside: without max_pause the track is the same bytes as
+    before; with it the pause is cut to 0.15 s."""
+    folder = tmp_path / "script"
+    folder.mkdir()
+    (folder / "a.wav").write_bytes(tones([0.5, 0.5]))
+    script = {
+        "name": "p",
+        "language": "en",
+        "cast": {"N": {"voice_id": "v"}},
+        "lines": [{"line": "N1", "who": "N", "text": "one two", "take": "a.wav"}],
+        "tail": 0.5,
+    }
+    (folder / "voice.json").write_text(json.dumps(script))
+    env = {"PATH": os.environ["PATH"]}
+    secs = {}
+    for name, extra in (("plain", {}), ("cut", {"max_pause": 0.25})):
+        out = tmp_path / name / "timings.json"
+        out.parent.mkdir()
+        err, a = tool(
+            server,
+            env,
+            "eleven_assemble",
+            output_path=str(out),
+            input_path=str(folder / "voice.json"),
+            align=False,
+            **extra,
+        )
+        assert not err, a
+        secs[name] = a["seconds"]
+    assert round(secs["plain"] - secs["cut"], 2) == 0.25
+    plain = (tmp_path / "plain" / "p-voice.wav").read_bytes()
+    assert plain != (tmp_path / "cut" / "p-voice.wav").read_bytes()

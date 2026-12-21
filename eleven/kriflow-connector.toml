@@ -1,7 +1,7 @@
 # The eleven connector (README.md beside this file): ElevenLabs voices for a cast's lines, one
 # voice track and its word timings. Off until a world enables it.
 name = "eleven"
-version = "1.4.0"
+version = "1.4.1"
 contract = 5
 label = "ElevenLabs voices"
 about = "Voices a cast's lines with ElevenLabs (designed voices and a world's saved ones), quoting the characters before any spend, then lays one voice track and times its words with a speech engine's Whisper."
@@ -63,6 +63,10 @@ description = "eleven_assemble: time the words with the Aligner's Whisper; false
 type = "boolean"
 default = true
 description = "eleven_assemble and eleven_align: snap word starts to measured onsets"
+[params.properties.max_pause]
+type = "number"
+exclusiveMinimum = 0
+description = "eleven_assemble: cut every pause inside a line longer than this many seconds (near silence, as chada2d's silence-in-line lint: under -60 dBFS) to 0.15 s, unless the text ends a sentence there; later word and line times move up. Unset: the takes keep their pauses"
 [params.properties.language]
 type = "string"
 description = "eleven_align: Whisper's language, as ne. eleven_lineup: the read-back's, auto to let Whisper detect it; else the script's"

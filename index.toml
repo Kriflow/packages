@@ -54,7 +54,7 @@ name = "chada2d_build"
 description = "Builds a Chada Tatwa episode with chada2d in a sandboxed coding session over its voice track, checked with stills and contact sheets, then renders, watermarks and sends it to the Chada app."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "chada2d_build"
-ref = "chada2d_build-v1.3.0"
+ref = "chada2d_build-v1.3.2"
 contract = 5
 permissions = [
   "install_network: registry.npmjs.org",

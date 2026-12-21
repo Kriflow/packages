@@ -1,9 +1,9 @@
 # The speech connector (README.md beside this file). A default package: Kriflow installs it from
 # this folder and enables it for every world that has not decided otherwise.
 name = "speech"
-version = "1.6.0"
+version = "1.7.0"
 # 3: this Manifest is named kriflow-connector.toml, which cores from contract 3 read.
-contract = 3
+contract = 5
 label = "Speech"
 about = "Voices a script, one take per scene, with word timings and cut points. Needs a speech engine (its README, Speech engines)."
 kind = "stage"
@@ -174,3 +174,11 @@ health = "/health"
 [permissions]
 services = ["engines"]
 resources = ["gpu"]
+
+# Reusing results (package contract 5, Kriflow ADR 0038): the same script, voice and seed reuse
+# their takes; the world's voices and the engines it asks join the key.
+[cache]
+speech = "pure"
+reads = ["voices"]
+settings = ["speech_endpoints"]
+epoch = "1.6.0"

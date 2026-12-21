@@ -452,6 +452,16 @@ def test_gh_gets_only_a_minimal_environment(fake_gh: str, monkeypatch: pytest.Mo
     assert env["PATH"].split(":")[0] == str(Path(fake_gh).parent)
 
 
+def test_gh_keeps_the_sandboxs_proxy(fake_gh: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The connector sandbox lets the network out only through its proxy, named in these
+    variables: without them gh dialled api.github.com itself and every call failed."""
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(k, f"{k}-value")
+    env = json.loads(gp.run_gh(["status"], "", TOKEN, "", fake_gh)["stdout"])["env"]
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY"):
+        assert env[k] == f"{k}-value"
+
+
 def test_gh_output_never_carries_the_token(fake_gh: str) -> None:
     out = gp.run_gh(["leak"], "", TOKEN, "", fake_gh)
     assert TOKEN not in out["stdout"] + out["stderr"]

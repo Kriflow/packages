@@ -31,6 +31,11 @@ jobs:
   test:
     needs: check
     runs-on: ubuntu-latest
+    # Main pushes run one at a time: two merges a minute apart both listed github-v2.2.2 as
+    # untagged and the second push was refused (2026-12-21). A queued run checks out after the
+    # one before it has pushed its tags.
+    concurrency:
+      group: ${{ github.event_name == 'push' && 'main-release-tags' || github.run_id }}
     permissions:
       contents: write # the release tags, on main only
       issues: write # the nightly failure issue

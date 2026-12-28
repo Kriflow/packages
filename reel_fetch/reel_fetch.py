@@ -3,9 +3,10 @@ link (YouTube, Facebook, Instagram), downloads the video with yt-dlp, transcribe
 speech package's engine (its Whisper, `/v1/align` with no text and language auto, which detects
 the language) and cuts its frames with ffmpeg: one
 every 0.5 s plus each scene change, as `frames/NNN.jpg` beside the output and a labelled contact
-sheet `frames.png`. The video itself is kept beside them as `reel.mp4`. The output (`reel.md`) is YAML frontmatter (the video's facts) and two
-sections, Transcript and Frames. The link comes from the stage's input file (link.md), its
-frontmatter's `url`, or from params.url, which wins when given.
+sheet `frames.png`. The video itself is kept beside them as `reel.mp4`. The output (`reel.md`) is
+YAML frontmatter (the video's facts) and two sections, Transcript and Frames. The link comes from
+the stage's input file (link.md), its frontmatter's `url`, or from params.url, which wins when
+given.
 
 It is a Connector Package (ADR 0019): `kriflow-connector.toml` beside it is everything Kriflow
 knows of it. Its Setup: `ALIGN_ENDPOINT`, the engine's URL, shared with the eleven package, and an
@@ -289,7 +290,8 @@ def fetch_reel(
 @mcp.tool(
     description="Download a reel or short (YouTube, Facebook, Instagram) from params.url,"
     " transcribe it and cut its frames: writes the output (reel.md) with the video's facts, a"
-    " timed transcript and the frames; frames/NNN.jpg, frames.png and the video, reel.mp4, beside it."
+    " timed transcript and the frames; frames/NNN.jpg, frames.png and the video, reel.mp4,"
+    " beside it."
 )
 def reel_fetch(
     url: str = "",

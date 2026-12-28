@@ -1,7 +1,7 @@
 # The reel_fetch connector (README.md beside this file): downloads a reel or short, transcribes it
 # and cuts its frames, for a later stage to read. Off until a world enables it.
 name = "reel_fetch"
-version = "1.3.0"
+version = "1.4.0"
 contract = 5
 label = "Reel fetch"
 about = "Downloads a YouTube, Facebook or Instagram reel or short, transcribes it with a speech engine's Whisper and cuts its frames, writing reel.md with the frames beside it."
@@ -9,7 +9,7 @@ kind = "stage"
 stage_types = ["connector"]
 enable_by_default = false
 
-planner_notes = "Needs the Aligner Setting (a speech engine). A connector stage with input link.md (the reel or short's link as `url` in its frontmatter; params.url, when given, wins) and output reel.md. It writes reel.md (frontmatter: url, platform, video_id, title, uploader, duration, view_count, like_count, language; sections Transcript, timed lines, and Frames), the frames as frames/NNN.jpg (every 0.5 s plus scene changes) and a labelled contact sheet frames.png beside it. A refused download fails the stage with the site's reason."
+planner_notes = "Needs the Aligner Setting (a speech engine). A connector stage with input link.md (the reel or short's link as `url` in its frontmatter; params.url, when given, wins) and output reel.md. It writes reel.md (frontmatter: url, platform, video_id, title, uploader, duration, view_count, like_count, language; sections Transcript, timed lines, and Frames), the frames as frames/NNN.jpg (every 0.5 s plus scene changes) and a labelled contact sheet frames.png beside it, and the video as reel.mp4. A refused download fails the stage with the site's reason."
 
 runtime = "uv"
 install = ["uv", "sync", "--frozen", "--no-dev"]
@@ -27,10 +27,10 @@ description = "link.md: the link as `url` in its YAML frontmatter"
 media_type = "text/markdown"
 
 [[outputs]]
-description = "reel.md: the video's facts, a timed transcript and the frames, with frames/ and frames.png beside it"
+description = "reel.md: the video's facts, a timed transcript and the frames, with frames/, frames.png and reel.mp4 beside it"
 media_type = "text/markdown"
-# frames.png, the contact sheet, for a later stage to take (frames/NNN.jpg vary in number, so not listed)
-also = ["frames.png"]
+# the contact sheet and the video, for a later stage to take (frames/NNN.jpg vary in number, so not listed)
+also = ["frames.png", "reel.mp4"]
 
 [setup]
 help_url = "https://github.com/Kriflow/packages/tree/main/reel_fetch#setup"
@@ -81,4 +81,4 @@ services = ["aligner"]
 # Reusing results (package contract 5, Kriflow ADR 0038): the same link fetches once.
 [cache]
 reel_fetch = "pure"
-epoch = "1.2.0"
+epoch = "1.4.0"

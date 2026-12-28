@@ -287,7 +287,7 @@ name = "reel_fetch"
 description = "Downloads a YouTube, Facebook or Instagram reel or short, transcribes it with a speech engine's Whisper and cuts its frames, writing reel.md with the frames beside it."
 git = "https://github.com/Kriflow/packages.git"
 subfolder = "reel_fetch"
-ref = "reel_fetch-v1.3.0"
+ref = "reel_fetch-v1.4.0"
 contract = 5
 permissions = [
   "network: youtube.com",

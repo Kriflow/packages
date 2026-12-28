@@ -25,13 +25,15 @@ The link comes from the input file's YAML frontmatter, `url: "https://..."`, or 
 - `frames/NNN.jpg`: a frame every 0.5 s plus each scene change, 360 px wide.
 - `frames.png`: every frame as a thumbnail on one contact sheet, each labelled with its number
   and time.
+- `reel.mp4`: the video.
 
 The transcript comes from the engine's `POST /v1/align` with the reel's audio (16 kHz mono WAV),
 `text` empty and `language` `auto` (speech 1.6.0 or later): Whisper detects the language, which
 goes in the frontmatter, and its heard words become lines, a new one after a pause over 0.6 s or
 at 12 words. A video with no sound track asks nothing and says `(no speech)`.
 
-The video downloads at most 720p into a temporary folder and is not kept. A 25 s YouTube Short
+The video downloads at most 720p and is kept as `reel.mp4` beside the output, its picture and
+sound as the site gave them. A 25 s YouTube Short
 takes about 22 s on a Mac (download, the engine's Whisper and frames), so the call answers when
 done rather than as a long job.
 

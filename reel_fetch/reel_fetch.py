@@ -3,7 +3,7 @@ link (YouTube, Facebook, Instagram), downloads the video with yt-dlp, transcribe
 speech package's engine (its Whisper, `/v1/align` with no text and language auto, which detects
 the language) and cuts its frames with ffmpeg: one
 every 0.5 s plus each scene change, as `frames/NNN.jpg` beside the output and a labelled contact
-sheet `frames.png`. The output (`reel.md`) is YAML frontmatter (the video's facts) and two
+sheet `frames.png`. The video itself is kept beside them as `reel.mp4`. The output (`reel.md`) is YAML frontmatter (the video's facts) and two
 sections, Transcript and Frames. The link comes from the stage's input file (link.md), its
 frontmatter's `url`, or from params.url, which wins when given.
 
@@ -179,6 +179,19 @@ def cut_frames(video: Path, folder: Path) -> list[tuple[str, float]]:
     return list(zip(names, times, strict=False))
 
 
+def keep_video(video: Path, to: Path) -> None:
+    """The downloaded video as an MP4 that starts playing before it is all loaded; its picture and
+    sound are copied, not encoded again."""
+    run = subprocess.run(
+        ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(video), "-map", "0:v:0",
+         "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", str(to)],
+        capture_output=True,
+        text=True,
+    )  # fmt: skip
+    if run.returncode != 0:
+        raise ToolError(f"ffmpeg could not keep the video: {run.stderr.strip()[-500:]}")
+
+
 def contact_sheet(folder: Path, frames: list[tuple[str, float]], to: Path) -> None:
     """Every frame as a thumbnail in a grid, each labelled with its file number and time."""
     from PIL import Image, ImageDraw, ImageFont
@@ -260,6 +273,7 @@ def fetch_reel(
         info, video = download(url.strip(), Path(tmp), cookies or None)
         language, segments = transcribe(video)
         frames = cut_frames(video, out.parent / "frames")
+        keep_video(video, out.parent / "reel.mp4")
     if frames:
         contact_sheet(out.parent / "frames", frames, out.parent / "frames.png")
     out.write_text(markdown(url.strip(), info, language, segments, frames))
@@ -275,7 +289,7 @@ def fetch_reel(
 @mcp.tool(
     description="Download a reel or short (YouTube, Facebook, Instagram) from params.url,"
     " transcribe it and cut its frames: writes the output (reel.md) with the video's facts, a"
-    " timed transcript and the frames, frames/NNN.jpg and frames.png beside it."
+    " timed transcript and the frames; frames/NNN.jpg, frames.png and the video, reel.mp4, beside it."
 )
 def reel_fetch(
     url: str = "",

@@ -85,6 +85,8 @@ def test_the_output_frontmatter_transcript_and_frames(tmp_path: Path) -> None:
     ]
     assert sorted(p.name for p in (tmp_path / "frames").iterdir())[-1] == "006.jpg"
     assert (tmp_path / "frames.png").read_bytes()[:4] == b"\x89PNG"
+    kept = (tmp_path / "reel.mp4").read_bytes()
+    assert kept[4:8] == b"ftyp" and kept.index(b"moov") < kept.index(b"mdat")
 
 
 @needs_ffmpeg

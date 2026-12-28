@@ -1,6 +1,6 @@
 # reel_fetch
 
-Fetches a reel or short (YouTube, Facebook, Instagram) for a later stage to read: it downloads the
+Fetches a reel or short (YouTube, Facebook, Instagram, TikTok) for a later stage to read: it downloads the
 video with [yt-dlp](https://github.com/yt-dlp/yt-dlp), transcribes it with the
 [speech](../speech) package's engine (its multilingual Whisper, shared with
 [eleven](../eleven)) and cuts its frames with ffmpeg. It is a Connector Package, off until a world
@@ -33,7 +33,8 @@ goes in the frontmatter, and its heard words become lines, a new one after a pau
 at 12 words. A video with no sound track asks nothing and says `(no speech)`.
 
 The video downloads at most 720p and is kept as `reel.mp4` beside the output, its picture and
-sound as the site gave them. A 25 s YouTube Short
+sound as the site gave them. From TikTok it takes the H.264 file when there is one (often 576 px
+wide), since the sharper H.265 one does not play in every browser. A 25 s YouTube Short
 takes about 22 s on a Mac (download, the engine's Whisper and frames), so the call answers when
 done rather than as a long job.
 
@@ -62,7 +63,8 @@ cookies.txt LOCALLY".
 - **Install step**: `uv sync` (yt-dlp, Pillow, the MCP SDK); no model, the engine has it.
 - **Network at run time**: the video sites and their CDNs only, `youtube.com`, `*.youtube.com`,
   `youtu.be`, `*.googlevideo.com`, `facebook.com`, `*.facebook.com`, `fb.watch`, `*.fbcdn.net`,
-  `instagram.com`, `*.instagram.com` and `*.cdninstagram.com`, and the Aligner's URL (a Service).
+  `instagram.com`, `*.instagram.com`, `*.cdninstagram.com`, `tiktok.com` and `*.tiktok.com` (its
+  pages, short links and video files), and the Aligner's URL (a Service).
 
 ## Tests
 

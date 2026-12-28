@@ -1,10 +1,10 @@
 # The reel_fetch connector (README.md beside this file): downloads a reel or short, transcribes it
 # and cuts its frames, for a later stage to read. Off until a world enables it.
 name = "reel_fetch"
-version = "1.4.0"
+version = "1.5.0"
 contract = 5
 label = "Reel fetch"
-about = "Downloads a YouTube, Facebook or Instagram reel or short, transcribes it with a speech engine's Whisper and cuts its frames, writing reel.md with the frames beside it."
+about = "Downloads a YouTube, Facebook, Instagram or TikTok reel or short, transcribes it with a speech engine's Whisper and cuts its frames, writing reel.md with the frames beside it."
 kind = "stage"
 stage_types = ["connector"]
 enable_by_default = false
@@ -20,7 +20,7 @@ type = "object"
 additionalProperties = false
 [params.properties.url]
 type = "string"
-description = "the reel or short's link (YouTube, Facebook or Instagram); wins over the input file's url"
+description = "the reel or short's link (YouTube, Facebook, Instagram or TikTok); wins over the input file's url"
 
 [[inputs]]
 description = "link.md: the link as `url` in its YAML frontmatter"
@@ -75,6 +75,8 @@ network = [
   "instagram.com",
   "*.instagram.com",
   "*.cdninstagram.com",
+  "tiktok.com",
+  "*.tiktok.com",
 ]
 services = ["aligner"]
 

@@ -1,6 +1,6 @@
 """The reel_fetch connector: a stdio MCP server whose one tool, `reel_fetch`, takes a reel or short
-link (YouTube, Facebook, Instagram), downloads the video with yt-dlp, transcribes it with the
-speech package's engine (its Whisper, `/v1/align` with no text and language auto, which detects
+link (YouTube, Facebook, Instagram, TikTok), downloads the video with yt-dlp, transcribes it with
+the speech package's engine (its Whisper, `/v1/align` with no text and language auto, which detects
 the language) and cuts its frames with ffmpeg: one
 every 0.5 s plus each scene change, as `frames/NNN.jpg` beside the output and a labelled contact
 sheet `frames.png`. The video itself is kept beside them as `reel.mp4`. The output (`reel.md`) is
@@ -37,7 +37,13 @@ SCENE = 0.3  # ffmpeg's scene score above which a frame is a scene change
 FRAME_WIDTH = 360
 SHEET_COLUMNS = 8
 THUMB_WIDTH = 180
-PLATFORMS = {"Youtube": "youtube", "Facebook": "facebook", "Instagram": "instagram"}
+PLATFORMS = {
+    "Youtube": "youtube",
+    "Facebook": "facebook",
+    "Instagram": "instagram",
+    "TikTok": "tiktok",
+}
+FORMAT = "b[height<=720]/bv*[height<=720]+ba/b"
 
 Downloader = Callable[[str, Path, str | None], tuple[dict[str, Any], Path]]
 Transcriber = Callable[[Path], tuple[str, list[tuple[float, float, str]]]]
@@ -72,8 +78,10 @@ def download(url: str, folder: Path, cookies: str | None) -> tuple[dict[str, Any
     """yt-dlp's info and the downloaded file, at most 720p."""
     import yt_dlp
 
+    # TikTok's best file is often H.265, which many browsers cannot play: H.264 first there.
+    first = "b[vcodec=h264]/" if "tiktok.com/" in url.lower() else ""
     options: dict[str, Any] = {
-        "format": "b[height<=720]/bv*[height<=720]+ba/b",
+        "format": first + FORMAT,
         "merge_output_format": "mp4",
         "outtmpl": str(folder / "video.%(ext)s"),
         "noplaylist": True,
@@ -288,7 +296,7 @@ def fetch_reel(
 
 
 @mcp.tool(
-    description="Download a reel or short (YouTube, Facebook, Instagram) from params.url,"
+    description="Download a reel or short (YouTube, Facebook, Instagram, TikTok) from params.url,"
     " transcribe it and cut its frames: writes the output (reel.md) with the video's facts, a"
     " timed transcript and the frames; frames/NNN.jpg, frames.png and the video, reel.mp4,"
     " beside it."

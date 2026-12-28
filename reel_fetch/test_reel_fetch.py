@@ -140,6 +140,21 @@ def test_cookies_reach_yt_dlp_only_when_set(ydl, tmp_path: Path) -> None:
     assert ydl.seen[1]["jar"] == jar
 
 
+def test_tiktok_prefers_h264_and_the_other_sites_keep_their_format(ydl, tmp_path: Path) -> None:
+    before = "b[height<=720]/bv*[height<=720]+ba/b"
+    for url, wanted in {
+        "https://www.tiktok.com/@someone/video/1": f"b[vcodec=h264]/{before}",
+        "https://vm.tiktok.com/abc/": f"b[vcodec=h264]/{before}",
+        "https://www.youtube.com/shorts/x": before,
+        "https://www.facebook.com/reel/1": before,
+        "https://www.instagram.com/reel/x/": before,
+    }.items():
+        rf.download(url, tmp_path, None)
+        assert ydl.seen[-1]["format"] == wanted
+    text = rf.markdown("https://x", {**INFO, "extractor_key": "TikTok"}, "ne", [], [])
+    assert 'platform: "tiktok"' in text
+
+
 def test_the_tool_reads_the_setup_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
     got = []
     monkeypatch.setattr(rf, "fetch_reel", lambda url, out, cookies: got.append(cookies) or {})

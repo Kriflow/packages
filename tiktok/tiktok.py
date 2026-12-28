@@ -95,7 +95,7 @@ def account() -> dict[str, Any]:
     description="The account's newest posts with their lifetime numbers, newest first."
     " create_time is Unix seconds, video_duration and average_time_watched are seconds,"
     " full_video_watched_rate is a share from 0 to 1. A number TikTok does not have yet is left"
-    " out; reach and watch time come 1 to 2 days late."
+    " out; reach comes 1 to 2 days late."
 )
 def videos(limit: Annotated[int, Field(ge=1, le=500)] = 50) -> dict[str, Any]:
     found: list[dict[str, Any]] = []

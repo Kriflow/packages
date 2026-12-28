@@ -12,8 +12,8 @@ given it: enable it on the Connectors page of each world that wants it.
 | `account` | `handle`, `name` and `followers` of the connected account |
 | `videos` | `videos`: the newest posts (`limit`, 50 by default, at most 500) with TikTok's own field names: `item_id`, `create_time`, `caption`, `share_url`, `video_duration`, `video_views`, `likes`, `comments`, `shares`, `favorites`, `new_followers`, `reach`, `average_time_watched`, `full_video_watched_rate` |
 
-TikTok brings reach and watch time 1 to 2 days late. It answers a reach of 0 until then, which
-`videos` leaves out for a video that has views.
+TikTok brings reach 1 to 2 days late. It answers a reach of 0 until then, which `videos` leaves
+out for a video that has views.
 
 ## Setup
 

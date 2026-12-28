@@ -248,6 +248,21 @@ permissions = [
 ]
 
 [[packages]]
+name = "tiktok"
+description = "Reads a TikTok account and its videos' numbers through TikTok's official Social MCP server. Read-only."
+git = "https://github.com/Kriflow/packages.git"
+subfolder = "tiktok"
+ref = "tiktok-v1.0.0"
+contract = 3
+permissions = [
+  "network: business-api.tiktok.com",
+  "install_network: pypi.org",
+  "install_network: files.pythonhosted.org",
+  "credentials: TIKTOK_ACCESS_TOKEN",
+  "sign_in: business-api.tiktok.com",
+]
+
+[[packages]]
 name = "upload_post"
 description = "Posts or schedules a video to YouTube, TikTok and Instagram through Upload-Post."
 git = "https://github.com/Kriflow/packages.git"

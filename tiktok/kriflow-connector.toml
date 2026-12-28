@@ -1,0 +1,40 @@
+# The TikTok connector (README.md beside this file): reads a world's own TikTok account through
+# TikTok's official Social MCP server. Read-only. Off until a world enables it.
+name = "tiktok"
+version = "1.0.0"
+# 3: this Manifest is named kriflow-connector.toml, which cores from contract 3 read.
+contract = 3
+label = "TikTok"
+about = "Reads the world's TikTok account and its videos' numbers (views, likes, watch time, reach, new followers) through TikTok's official Social MCP server. It never posts, replies or changes anything."
+kind = "tool"
+icon = "icon.svg"
+stage_types = ["swarm"]
+enable_by_default = false
+planner_notes = "Agents call account() for the connected handle, name and followers, and videos(limit) for the newest posts with their numbers. Read-only: it cannot post to TikTok."
+
+runtime = "uv"
+install = ["uv", "sync", "--frozen", "--no-dev"]
+command = [".venv/bin/python", "tiktok.py"]
+
+[setup]
+help_url = "https://github.com/Kriflow/packages/tree/main/tiktok#setup"
+
+# The world's account: Kriflow signs in and refreshes, and the connector gets a current access
+# token. TikTok issues no client secret; `resource` names the server the token is for.
+[[config]]
+key = "tiktok"
+label = "TikTok account"
+type = "oauth"
+required = true
+scope = "world"
+env = "TIKTOK_ACCESS_TOKEN"
+help = "This world's TikTok account; each world signs in to its own. Register a client ID once with TikTok (one command, in the README) and leave the client secret empty."
+[config.oauth]
+authorize_url = "https://business-api.tiktok.com/open_mcp/tt-ads-mcp-organic-social/oauth/tiktok/authorize"
+token_url = "https://business-api.tiktok.com/open_mcp/tt-ads-mcp-organic-social/oauth/tiktok/token"
+pkce = true
+authorize_params = { resource = "https://business-api.tiktok.com/open_mcp/tt-ads-mcp-organic-social" }
+
+# Its sandbox (ADR 0021): TikTok's Social MCP server only.
+[permissions]
+network = ["business-api.tiktok.com"]
